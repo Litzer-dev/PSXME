@@ -51,6 +51,10 @@
         </label>
       </div>
 
+      <button id="btnOpenBooth" class="btn btn-secondary btn-booth" type="button">
+        AI Camera Auto-Capture (Front + Back)
+      </button>
+
       <div class="side-tabs" role="tablist" aria-label="Active alignment side">
         <button class="tab-btn is-active" data-side="front" role="tab" aria-selected="true">Align front</button>
         <button class="tab-btn" data-side="back" role="tab" aria-selected="false">Align back</button>
@@ -219,6 +223,61 @@
       </div>
     </section>
   </main>
+
+  <!-- Guided AI Webcam Auto-Capture Modal -->
+  <div id="boothModal" class="booth-modal" hidden role="dialog" aria-modal="true" aria-label="AI Camera Auto-Capture">
+    <div class="booth-dialog">
+      <div class="booth-header">
+        <div>
+          <h2>AI Body-Tracking Auto-Capture</h2>
+          <p class="booth-sub">Local MediaPipe Pose verifies framing, facing direction, A-pose, sharpness, and stillness before snapping.</p>
+        </div>
+        <button id="btnCloseBooth" class="btn btn-ghost" type="button">Close</button>
+      </div>
+
+      <div class="booth-body">
+        <div class="booth-video-wrap">
+          <video id="boothVideo" autoplay playsinline muted></video>
+          <canvas id="boothOverlay"></canvas>
+          <div id="boothCountdown" class="booth-countdown" hidden>3</div>
+          <div id="boothFlash" class="booth-flash" aria-hidden="true"></div>
+        </div>
+
+        <div class="booth-sidebar">
+          <div class="booth-step-tabs">
+            <button class="tab-btn is-active" data-booth-side="front" type="button">1. Front</button>
+            <button class="tab-btn" data-booth-side="back" type="button">2. Back</button>
+          </div>
+
+          <div class="booth-guidance" id="boothGuidance">Starting camera...</div>
+
+          <ul class="booth-checks" aria-label="Capture quality checks">
+            <li data-check="full_body">Full body in silhouette</li>
+            <li data-check="facing">Facing direction</li>
+            <li data-check="pose">Level shoulders &amp; A-pose</li>
+            <li data-check="quality">Sharpness &amp; lighting</li>
+            <li data-check="stillness">Holding still</li>
+          </ul>
+
+          <div class="booth-metrics mono-dim" id="boothMetrics">Sharpness: -- · Light: --</div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chkAutoSnap" checked />
+            <span>Hands-free auto-snap when green</span>
+          </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chkBoothSound" checked />
+            <span>Audio countdown beeps</span>
+          </label>
+
+          <div class="booth-actions">
+            <button id="btnManualSnap" class="btn btn-primary" type="button">Snap now</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/static/app.js"></script>
 </body>

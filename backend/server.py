@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 
 from .fbx_mesh import load_rig_mesh
 from .photo_prep import AlignParams, compute_auto_align, load_and_segment_photo, render_aligned_canvas
+from .pose_tracker import analyze_camera_frame
 from .psx_baker import PSXStyleParams, bake_psx_texture
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -202,6 +204,22 @@ def bake_texture(req: BakeRequest):
         media_type="image/png",
         headers={"Content-Disposition": 'inline; filename="man_tex.png"'},
     )
+
+
+@app.post("/api/camera/analyze")
+async def camera_analyze(
+    target_side: str = Form("front"),
+    session_id: str = Form("default"),
+    file: UploadFile = File(...),
+):
+    if target_side not in ("front", "back"):
+        raise HTTPException(status_code=400, detail="target_side must be 'front' or 'back'")
+    raw = await file.read()
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Could not decode camera frame")
+    return analyze_camera_frame(frame, target_side=target_side, session_id=session_id)
 
 
 @app.post("/api/export/gif")

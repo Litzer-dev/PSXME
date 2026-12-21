@@ -1,0 +1,231 @@
+"""Local MediaPipe Pose body tracker and capture-quality evaluator for PSXME."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import cv2
+import mediapipe as mp
+import numpy as np
+
+# MediaPipe Pose landmark indices
+NOSE = 0
+L_EYE = 2
+R_EYE = 5
+L_SHOULDER = 11
+R_SHOULDER = 12
+L_ELBOW = 13
+R_ELBOW = 14
+L_WRIST = 15
+R_WRIST = 16
+L_HIP = 23
+R_HIP = 24
+L_KNEE = 25
+R_KNEE = 26
+L_ANKLE = 27
+R_ANKLE = 28
+
+KEY_INDICES = [
+    NOSE,
+    L_SHOULDER, R_SHOULDER,
+    L_ELBOW, R_ELBOW,
+    L_WRIST, R_WRIST,
+    L_HIP, R_HIP,
+    L_KNEE, R_KNEE,
+    L_ANKLE, R_ANKLE,
+]
+
+SKELETON_EDGES = [
+    (L_SHOULDER, R_SHOULDER),
+    (L_SHOULDER, L_ELBOW),
+    (L_ELBOW, L_WRIST),
+    (R_SHOULDER, R_ELBOW),
+    (R_ELBOW, R_WRIST),
+    (L_SHOULDER, L_HIP),
+    (R_SHOULDER, R_HIP),
+    (L_HIP, R_HIP),
+    (L_HIP, L_KNEE),
+    (L_KNEE, L_ANKLE),
+    (R_HIP, R_KNEE),
+    (R_KNEE, R_ANKLE),
+]
+
+_POSE_DETECTOR = None
+_PREV_LANDMARKS: dict[str, np.ndarray] = {}
+
+
+def _get_pose_detector():
+    global _POSE_DETECTOR
+    if _POSE_DETECTOR is None:
+        _POSE_DETECTOR = mp.solutions.pose.Pose(
+            static_image_mode=False,
+            model_complexity=1,
+            smooth_landmarks=True,
+            enable_segmentation=False,
+            min_detection_confidence=0.5,
+            min_tracking_confidence=0.5,
+        )
+    return _POSE_DETECTOR
+
+
+def analyze_camera_frame(
+    bgr_frame: np.ndarray,
+    target_side: str = "front",
+    session_id: str = "default",
+) -> dict:
+    """Analyze a webcam frame for body framing, front/back orientation, A-pose, sharpness, and stillness."""
+    rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+    pose = _get_pose_detector()
+    res = pose.process(rgb)
+
+    # 1. Image quality (sharpness & lighting)
+    gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
+    blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    brightness = float(np.mean(gray))
+    sharp_ok = blur_var >= 28.0
+    light_ok = 42.0 <= brightness <= 230.0
+    quality_ok = sharp_ok and light_ok
+
+    if not res.pose_landmarks:
+        _PREV_LANDMARKS.pop(session_id, None)
+        return {
+            "detected": False,
+            "ready": False,
+            "score": 0,
+            "guidance": "Step into frame so your full body is visible",
+            "checks": {
+                "full_body": False,
+                "facing": False,
+                "pose": False,
+                "quality": quality_ok,
+                "stillness": False,
+            },
+            "metrics": {
+                "sharpness": round(blur_var, 1),
+                "brightness": round(brightness, 1),
+                "motion": 1.0,
+            },
+            "landmarks": {},
+            "edges": SKELETON_EDGES,
+        }
+
+    lms = res.pose_landmarks.landmark
+
+    def pt(idx: int):
+        lm = lms[idx]
+        return float(lm.x), float(lm.y), float(lm.visibility)
+
+    nose_x, nose_y, nose_v = pt(NOSE)
+    ls_x, ls_y, ls_v = pt(L_SHOULDER)
+    rs_x, rs_y, rs_v = pt(R_SHOULDER)
+    lw_x, lw_y, lw_v = pt(L_WRIST)
+    rw_x, rw_y, rw_v = pt(R_WRIST)
+    lh_x, lh_y, lh_v = pt(L_HIP)
+    rh_x, rh_y, rh_v = pt(R_HIP)
+    la_x, la_y, la_v = pt(L_ANKLE)
+    ra_x, ra_y, ra_v = pt(R_ANKLE)
+
+    # 2. Full-body framing check
+    required_vis = [ls_v, rs_v, lh_v, rh_v, la_v, ra_v]
+    all_visible = min(required_vis) >= 0.42
+    top_y = min(nose_y - 0.06, ls_y - 0.14)
+    bot_y = max(la_y, ra_y) + 0.03
+    body_h = bot_y - top_y
+    center_x = (ls_x + rs_x + lh_x + rh_x) * 0.25
+
+    in_bounds = (
+        top_y >= 0.01
+        and bot_y <= 0.99
+        and min(ls_x, rs_x, lw_x, rw_x) >= 0.02
+        and max(ls_x, rs_x, lw_x, rw_x) <= 0.98
+    )
+    good_distance = 0.52 <= body_h <= 0.94
+    centered = 0.36 <= center_x <= 0.64
+    full_body_ok = all_visible and in_bounds and good_distance and centered
+
+    # 3. Front vs Back orientation check (on raw unmirrored camera frame)
+    # Facing camera (front): anatomical LEFT shoulder is on the RIGHT side of image (ls_x > rs_x)
+    # Back to camera (back): anatomical LEFT shoulder is on the LEFT side of image (ls_x < rs_x)
+    shoulder_dx = ls_x - rs_x
+    shoulder_span = abs(shoulder_dx)
+    not_sideways = (shoulder_span / max(body_h, 0.1)) >= 0.12
+    is_front_facing = shoulder_dx > 0.0
+    facing_ok = not_sideways and (
+        is_front_facing if target_side == "front" else (not is_front_facing)
+    )
+
+    # 4. Relaxed A-pose check (level shoulders, arms down & not raised above shoulders)
+    shoulders_level = abs(ls_y - rs_y) <= 0.065
+    arms_down = (lw_y > ls_y + 0.05) and (rw_y > rs_y + 0.05)
+    pose_ok = shoulders_level and arms_down
+
+    # 5. Stillness check (average motion of torso + wrists + ankles across frames)
+    cur_vec = np.array([[lms[i].x, lms[i].y] for i in KEY_INDICES], dtype=np.float32)
+    prev_vec = _PREV_LANDMARKS.get(session_id)
+    if prev_vec is not None and prev_vec.shape == cur_vec.shape:
+        motion = float(np.mean(np.linalg.norm(cur_vec - prev_vec, axis=1)))
+    else:
+        motion = 0.05
+    _PREV_LANDMARKS[session_id] = cur_vec
+    still_ok = motion <= 0.014
+
+    checks = {
+        "full_body": full_body_ok,
+        "facing": facing_ok,
+        "pose": pose_ok,
+        "quality": quality_ok,
+        "stillness": still_ok,
+    }
+    score = int(round(100 * sum(checks.values()) / len(checks)))
+    ready = all(checks.values())
+
+    # Priority-ordered coaching guidance
+    if not all_visible or not in_bounds:
+        if bot_y > 0.98 or min(la_v, ra_v) < 0.42:
+            guidance = "Step back so your feet are in frame"
+        elif top_y < 0.02:
+            guidance = "Step back so your full head is visible"
+        else:
+            guidance = "Step back to fit your full body in the outline"
+    elif not good_distance:
+        guidance = "Step closer to fill the rig outline" if body_h < 0.52 else "Step back slightly"
+    elif not centered:
+        guidance = "Move right to center" if center_x < 0.36 else "Move left to center"
+    elif not facing_ok:
+        if not not_sideways:
+            guidance = "Square your shoulders to the camera"
+        elif target_side == "front":
+            guidance = "Face the camera for your front photo"
+        else:
+            guidance = "Turn around so your back faces the camera"
+    elif not pose_ok:
+        guidance = "Keep shoulders level and arms slightly out in an A-pose"
+    elif not light_ok:
+        guidance = "Add a little more light" if brightness < 42 else "Reduce harsh backlight"
+    elif not sharp_ok:
+        guidance = "Camera is blurry — hold steady"
+    elif not still_ok:
+        guidance = "Hold still..."
+    else:
+        guidance = "Locked on! Holding steady to capture..."
+
+    landmark_map = {
+        str(i): {"x": round(float(lms[i].x), 4), "y": round(float(lms[i].y), 4), "v": round(float(lms[i].visibility), 2)}
+        for i in KEY_INDICES
+    }
+
+    return {
+        "detected": True,
+        "ready": ready,
+        "score": score,
+        "guidance": guidance,
+        "checks": checks,
+        "metrics": {
+            "sharpness": round(blur_var, 1),
+            "brightness": round(brightness, 1),
+            "motion": round(motion, 4),
+        },
+        "landmarks": landmark_map,
+        "edges": SKELETON_EDGES,
+    }

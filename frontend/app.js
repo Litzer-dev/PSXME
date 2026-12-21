@@ -799,6 +799,278 @@ $('btnExportGif').addEventListener('click', async () => {
   }
 });
 
+// ---------- Guided AI Webcam Auto-Capture Booth ----------
+const boothModal = $('boothModal');
+const boothVideo = $('boothVideo');
+const boothOverlay = $('boothOverlay');
+const boothCtx = boothOverlay.getContext('2d');
+const boothGuidance = $('boothGuidance');
+const boothMetrics = $('boothMetrics');
+const boothCountdown = $('boothCountdown');
+const boothFlash = $('boothFlash');
+
+const booth = {
+  open: false,
+  stream: null,
+  side: 'front',
+  sessionId: 'cam_' + Math.random().toString(36).slice(2, 9),
+  busy: false,
+  timer: null,
+  readySince: null,
+  lastBeepSec: null,
+  cooldownUntil: 0,
+  capturedSides: new Set(),
+  probeCanvas: document.createElement('canvas'),
+};
+
+function playBeep(freq = 660, durationMs = 110) {
+  if (!$('chkBoothSound').checked) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!booth.audioCtx) booth.audioCtx = new AudioCtx();
+    const osc = booth.audioCtx.createOscillator();
+    const gain = booth.audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.value = 0.12;
+    osc.connect(gain);
+    gain.connect(booth.audioCtx.destination);
+    osc.start();
+    osc.stop(booth.audioCtx.currentTime + durationMs / 1000);
+  } catch {
+    // Ignore audio errors when autoplay policy blocks before gesture
+  }
+}
+
+function setBoothSide(side) {
+  booth.side = side;
+  booth.readySince = null;
+  booth.lastBeepSec = null;
+  boothCountdown.hidden = true;
+  document.querySelectorAll('[data-booth-side]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.boothSide === side);
+  });
+}
+
+document.querySelectorAll('[data-booth-side]').forEach((btn) => {
+  btn.addEventListener('click', () => setBoothSide(btn.dataset.boothSide));
+});
+
+async function openBooth() {
+  boothModal.hidden = false;
+  booth.open = true;
+  booth.capturedSides.clear();
+  setBoothSide('front');
+  boothGuidance.textContent = 'Requesting camera access...';
+  boothGuidance.classList.remove('is-ready');
+
+  try {
+    booth.stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      audio: false,
+    });
+    boothVideo.srcObject = booth.stream;
+    await boothVideo.play();
+    boothGuidance.textContent = 'Step into frame so your full body fits the outline';
+    booth.timer = setInterval(pollBoothFrame, 130);
+  } catch (err) {
+    console.error('Camera error:', err);
+    boothGuidance.textContent = `Camera unavailable: ${err.message}`;
+  }
+}
+
+function closeBooth() {
+  booth.open = false;
+  boothModal.hidden = true;
+  clearInterval(booth.timer);
+  booth.timer = null;
+  booth.readySince = null;
+  boothCountdown.hidden = true;
+  if (booth.stream) {
+    booth.stream.getTracks().forEach((t) => t.stop());
+    booth.stream = null;
+  }
+  boothVideo.srcObject = null;
+}
+
+function drawBoothOverlay(analysis) {
+  const rect = boothVideo.getBoundingClientRect();
+  const ow = Math.max(1, Math.floor(rect.width));
+  const oh = Math.max(1, Math.floor(rect.height));
+  if (boothOverlay.width !== ow || boothOverlay.height !== oh) {
+    boothOverlay.width = ow;
+    boothOverlay.height = oh;
+  }
+  boothCtx.clearRect(0, 0, ow, oh);
+
+  // Compute letterboxed video display rect inside container
+  const vw = boothVideo.videoWidth || 1280;
+  const vh = boothVideo.videoHeight || 720;
+  const vAspect = vw / vh;
+  const oAspect = ow / oh;
+  let drawW = ow;
+  let drawH = oh;
+  let offX = 0;
+  let offY = 0;
+  if (vAspect > oAspect) {
+    drawH = ow / vAspect;
+    offY = (oh - drawH) * 0.5;
+  } else {
+    drawW = oh * vAspect;
+    offX = (ow - drawW) * 0.5;
+  }
+
+  // Draw translucent rig silhouette centered in the video frame
+  const sil = state.silhouettes[booth.side];
+  if (sil) {
+    const silH = drawH * 0.92;
+    const silW = silH * (sil.naturalWidth / sil.naturalHeight);
+    boothCtx.save();
+    boothCtx.globalAlpha = 0.72;
+    boothCtx.drawImage(sil, offX + (drawW - silW) * 0.5, offY + (drawH - silH) * 0.5, silW, silH);
+    boothCtx.restore();
+  }
+
+  if (!analysis || !analysis.detected) return;
+
+  // Draw mirrored pose skeleton so it aligns with mirrored video preview
+  const color = analysis.ready ? '#39e5b6' : '#f5b942';
+  const lms = analysis.landmarks || {};
+  boothCtx.strokeStyle = color;
+  boothCtx.fillStyle = color;
+  boothCtx.lineWidth = 3;
+
+  for (const [a, b] of analysis.edges || []) {
+    const pa = lms[String(a)];
+    const pb = lms[String(b)];
+    if (!pa || !pb || pa.v < 0.35 || pb.v < 0.35) continue;
+    boothCtx.beginPath();
+    boothCtx.moveTo(offX + (1 - pa.x) * drawW, offY + pa.y * drawH);
+    boothCtx.lineTo(offX + (1 - pb.x) * drawW, offY + pb.y * drawH);
+    boothCtx.stroke();
+  }
+
+  for (const p of Object.values(lms)) {
+    if (p.v < 0.35) continue;
+    boothCtx.beginPath();
+    boothCtx.arc(offX + (1 - p.x) * drawW, offY + p.y * drawH, 5, 0, Math.PI * 2);
+    boothCtx.fill();
+  }
+}
+
+async function captureBoothPhoto() {
+  const vw = boothVideo.videoWidth;
+  const vh = boothVideo.videoHeight;
+  if (!vw || !vh) return;
+
+  // Flash & shutter chime
+  boothFlash.classList.add('is-flashing');
+  playBeep(1040, 180);
+  setTimeout(() => boothFlash.classList.remove('is-flashing'), 140);
+
+  // Capture crisp full-resolution unmirrored frame from webcam
+  const snapCanvas = document.createElement('canvas');
+  snapCanvas.width = vw;
+  snapCanvas.height = vh;
+  snapCanvas.getContext('2d').drawImage(boothVideo, 0, 0, vw, vh);
+
+  const side = booth.side;
+  const blob = await new Promise((resolve) => snapCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+  const file = new File([blob], `camera_${side}.jpg`, { type: 'image/jpeg' });
+
+  booth.capturedSides.add(side);
+  booth.readySince = null;
+  boothCountdown.hidden = true;
+  booth.cooldownUntil = performance.now() + 2600;
+
+  // Upload & bake in background while booth advances
+  handlePhotoUpload(side, file);
+
+  if (side === 'front' && !booth.capturedSides.has('back')) {
+    setBoothSide('back');
+    boothGuidance.textContent = 'Front captured! Turn around for your back photo...';
+    boothGuidance.classList.remove('is-ready');
+  } else {
+    closeBooth();
+  }
+}
+
+async function pollBoothFrame() {
+  if (!booth.open || booth.busy || boothVideo.readyState < 2) return;
+  booth.busy = true;
+
+  try {
+    const pw = 320;
+    const ph = Math.max(180, Math.round((boothVideo.videoHeight / boothVideo.videoWidth) * pw));
+    booth.probeCanvas.width = pw;
+    booth.probeCanvas.height = ph;
+    booth.probeCanvas.getContext('2d').drawImage(boothVideo, 0, 0, pw, ph);
+
+    const blob = await new Promise((resolve) => booth.probeCanvas.toBlob(resolve, 'image/jpeg', 0.72));
+    if (!blob || !booth.open) return;
+
+    const fd = new FormData();
+    fd.append('target_side', booth.side);
+    fd.append('session_id', booth.sessionId);
+    fd.append('file', blob, 'probe.jpg');
+
+    const res = await fetch('/api/camera/analyze', { method: 'POST', body: fd });
+    if (!res.ok) return;
+    const data = await res.json();
+
+    drawBoothOverlay(data);
+
+    // Update quality check pills
+    for (const [key, passed] of Object.entries(data.checks || {})) {
+      const li = document.querySelector(`[data-check="${key}"]`);
+      if (li) li.classList.toggle('is-pass', Boolean(passed));
+    }
+    if (data.metrics) {
+      boothMetrics.textContent = `Sharpness: ${data.metrics.sharpness} · Light: ${data.metrics.brightness} · Score: ${data.score}%`;
+    }
+
+    const now = performance.now();
+    if (now < booth.cooldownUntil) {
+      return;
+    }
+
+    boothGuidance.textContent = data.guidance;
+    boothGuidance.classList.toggle('is-ready', Boolean(data.ready));
+
+    if (data.ready && $('chkAutoSnap').checked) {
+      if (!booth.readySince) {
+        booth.readySince = now;
+        booth.lastBeepSec = null;
+      }
+      const elapsed = now - booth.readySince;
+      const holdMs = 1800;
+      const remainSec = Math.ceil((holdMs - elapsed) / 600);
+      if (remainSec > 0) {
+        boothCountdown.hidden = false;
+        boothCountdown.textContent = String(remainSec);
+        if (booth.lastBeepSec !== remainSec) {
+          booth.lastBeepSec = remainSec;
+          playBeep(660, 90);
+        }
+      } else {
+        await captureBoothPhoto();
+      }
+    } else {
+      booth.readySince = null;
+      booth.lastBeepSec = null;
+      boothCountdown.hidden = true;
+    }
+  } catch (err) {
+    console.error('Booth analyze error:', err);
+  } finally {
+    booth.busy = false;
+  }
+}
+
+$('btnOpenBooth').addEventListener('click', openBooth);
+$('btnCloseBooth').addEventListener('click', closeBooth);
+$('btnManualSnap').addEventListener('click', captureBoothPhoto);
+
 window.addEventListener('resize', updateViewportResolution);
 
 // Boot

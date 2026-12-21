@@ -3,6 +3,7 @@
 Turn front and back photos of a person into a PlayStation 1 era low-poly 3D character applied directly to `male_casual.fbx`.
 
 ## Features
+- **Guided AI Webcam Auto-Capture**: Local MediaPipe Pose body tracking overlays your `male_casual.fbx` silhouette on your webcam and verifies full-body framing, front-vs-back facing direction, level A-pose, sharpness/lighting, and stillness before hands-free auto-capture.
 - **3D-to-UV Photo Projection**: Parses `male_casual.fbx` and projects aligned front/back photos directly onto the rig's 256×256 UV layout with smooth side-seam blending and Voronoi foreground edge fill.
 - **Automatic Background Cutout & Alignment**: Uses `rembg` to cut out the person and auto-fit them to the rig silhouette, with interactive drag/zoom/stretch controls.
 - **Authentic PSX Style**: Downscale (`64×64` / `128×128` / `256×256`), 15-bit RGB555 quantization, 4×4 Bayer ordered dithering, and optional CLUT palettization.
