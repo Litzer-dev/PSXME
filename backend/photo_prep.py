@@ -46,13 +46,13 @@ LM_L_ANKLE = 27
 LM_R_ANKLE = 28
 
 # Exact anatomical anchor positions of male_casual.fbx in world (X, Y) meters
-# In world space (+Z front, +Y up): anatomical LEFT is +X when facing +Z (viewer's right)
+# Measured directly from male_casual.fbx + man_tex.png UV-to-3D lookup map
 RIG_WORLD_LANDMARKS = {
-    LM_NOSE: (0.000, 1.568),
-    LM_L_EYE: (0.031, 1.596),
-    LM_R_EYE: (-0.031, 1.596),
-    LM_MOUTH_L: (0.022, 1.528),
-    LM_MOUTH_R: (-0.022, 1.528),
+    LM_NOSE: (0.000, 1.5585),
+    LM_L_EYE: (0.0265, 1.5985),
+    LM_R_EYE: (-0.0265, 1.5985),
+    LM_MOUTH_L: (0.020, 1.5344),
+    LM_MOUTH_R: (-0.020, 1.5344),
     LM_L_SHOULDER: (0.185, 1.375),
     LM_R_SHOULDER: (-0.185, 1.375),
     LM_L_ELBOW: (0.255, 1.105),
@@ -340,7 +340,7 @@ def _apply_tps_pose_warp(
     ctrl_disp = np.vstack([src_canvas_pts - blended_dst, np.zeros_like(corners)])
 
     # Inverse mapping (dst -> src) for cv2.remap evaluated on a fast 48x96 coarse grid
-    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=720.0)
+    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=320.0)
 
     gw, gh = 48, 96
     gx = np.linspace(0, CANVAS_W - 1, gw, dtype=np.float32)
@@ -460,21 +460,22 @@ def load_and_crop_face_closeup(image_bytes: bytes, angle: str = "center") -> np.
                     angle_deg = 0.0
 
                 if angle == "left":
-                    # User turned head left -> right cheek/ear (r_cheek) is prominent
-                    anchor = np.array([r_cheek[0], 0.5 * (forehead[1] + chin[1])], dtype=np.float32)
-                    dst_pt = np.array([out_w * 0.50, out_h * 0.52], dtype=np.float32)
+                    # User turned head left -> right ear/tragus (r_cheek = landmark 234) sits at rig ear Y=1.574m
+                    # On the 1.465..1.695 vertical crop, Y=1.574m is v = 1 - (1.574-1.465)/0.230 = 0.526
+                    anchor = np.array([r_cheek[0], r_cheek[1]], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.46, out_h * 0.526], dtype=np.float32)
                 elif angle == "right":
-                    # User turned head right -> left cheek/ear (l_cheek) is prominent
-                    anchor = np.array([l_cheek[0], 0.5 * (forehead[1] + chin[1])], dtype=np.float32)
-                    dst_pt = np.array([out_w * 0.50, out_h * 0.52], dtype=np.float32)
+                    # User turned head right -> left ear/tragus (l_cheek = landmark 454) sits at rig ear Y=1.574m
+                    anchor = np.array([l_cheek[0], l_cheek[1]], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.54, out_h * 0.526], dtype=np.float32)
                 elif angle == "up":
                     # Tilted up -> center on chin & lower jaw
                     anchor = np.array([0.5 * (r_eye[0] + l_eye[0]), chin[1]], dtype=np.float32)
                     dst_pt = np.array([out_w * 0.50, out_h * 0.80], dtype=np.float32)
                 else:
-                    # Center front view -> lock eyes exactly onto rig eye sockets (v=0.435)
+                    # Center front view -> lock eyes exactly onto rig eye sockets (Y=1.5985m -> v=0.420)
                     anchor = 0.5 * (r_eye + l_eye)
-                    dst_pt = np.array([out_w * 0.50, out_h * 0.435], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.50, out_h * 0.420], dtype=np.float32)
 
                 mat = cv2.getRotationMatrix2D((float(anchor[0]), float(anchor[1])), angle_deg, scale)
                 mat[0, 2] += float(dst_pt[0] - anchor[0])

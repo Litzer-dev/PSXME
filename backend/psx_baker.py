@@ -393,23 +393,25 @@ def bake_psx_texture(
         )
         sh, sw = side_rgb.shape[:2]
         side_dot = nx * target_nx_sign
+        # Exact ear/temple height on male_casual.fbx is Y in [1.545, 1.665] (strictly above neck!)
         in_side = (
-            (pos[:, 1] >= 1.485)
-            & (pos[:, 1] <= 1.685)
-            & (side_dot > 0.52)
-            & (pos[:, 2] >= -0.095)
-            & (pos[:, 2] <= 0.025)
+            (pos[:, 1] >= 1.540)
+            & (pos[:, 1] <= 1.675)
+            & (side_dot > 0.55)
+            & (pos[:, 2] >= -0.065)
+            & (pos[:, 2] <= 0.022)
         )
         if np.any(in_side):
-            # Map rear-to-ear Z (-0.095..+0.025) strictly onto the clean ear/sideburn band (never nose/mouth)
-            z_norm = np.clip((pos[in_side, 2] + 0.095) / 0.120, 0.0, 1.0)
-            u_s = (0.18 + 0.36 * z_norm) if target_nx_sign < 0 else (0.82 - 0.36 * z_norm)
+            # Map ear/temple Z (-0.065..+0.022) cleanly onto the ear/sideburn region around anchor u=0.46 / 0.54
+            z_norm = np.clip((pos[in_side, 2] + 0.065) / 0.087, 0.0, 1.0)
+            u_s = (0.30 + 0.28 * z_norm) if target_nx_sign < 0 else (0.70 - 0.28 * z_norm)
             v_s = 1.0 - (pos[in_side, 1] - 1.465) / 0.230
             c_side = _bilinear_sample(side_rgb, u_s * (sw - 1), v_s * (sh - 1))
             matched_side = _reinhard_lab_match(c_side, blended[in_side])
 
-            z_fade = np.clip((0.025 - pos[in_side, 2]) / 0.035, 0.0, 1.0)
-            w_side = np.clip((side_dot[in_side] - 0.52) / 0.35, 0.0, 1.0) * z_fade
+            y_fade = np.clip((pos[in_side, 1] - 1.540) / 0.025, 0.0, 1.0)
+            z_fade = np.clip((0.022 - pos[in_side, 2]) / 0.028, 0.0, 1.0)
+            w_side = np.clip((side_dot[in_side] - 0.55) / 0.30, 0.0, 1.0) * z_fade * y_fade
             w_side = w_side * w_side * (3.0 - 2.0 * w_side) * 0.78
             blended[in_side] = blended[in_side] * (1.0 - w_side[:, None]) + matched_side * w_side[:, None]
 
