@@ -13,6 +13,7 @@ const state = {
     back: { id: null, img: null, align: defaultAlign(), autoAlign: defaultAlign() },
   },
   faceId: null,
+  faceViews: {},
   bakedBlobUrl: null,
   bakedBlob: null,
   animMode: 'idle',
@@ -777,6 +778,7 @@ async function bakeTextureNow() {
     front_id: state.photos.front.id,
     back_id: state.photos.back.id,
     face_id: state.faceId,
+    face_views: state.faceViews,
     front_align: state.photos.front.align,
     back_align: state.photos.back.align,
     style: collectStyleParams(),
@@ -1094,10 +1096,14 @@ const boothMetrics = $('boothMetrics');
 const boothCountdown = $('boothCountdown');
 const boothFlash = $('boothFlash');
 
+const FACE_ANGLES = ['center', 'left', 'right', 'up'];
+
 const booth = {
   open: false,
   stream: null,
   side: 'front',
+  faceAngleIdx: 0,
+  capturedFaceAngles: new Set(),
   sessionId: 'cam_' + Math.random().toString(36).slice(2, 9),
   busy: false,
   timer: null,
@@ -1107,6 +1113,14 @@ const booth = {
   capturedSides: new Set(),
   probeCanvas: document.createElement('canvas'),
 };
+
+function currentBoothTargetSide() {
+  if (booth.side === 'face') {
+    const angle = FACE_ANGLES[booth.faceAngleIdx] || 'center';
+    return `face_${angle}`;
+  }
+  return booth.side;
+}
 
 function playBeep(freq = 660, durationMs = 110) {
   if (!$('chkBoothSound').checked) return;
@@ -1132,16 +1146,20 @@ function setBoothSide(side) {
   booth.readySince = null;
   booth.lastBeepSec = null;
   boothCountdown.hidden = true;
+  if (side === 'face') {
+    booth.faceAngleIdx = 0;
+    booth.capturedFaceAngles.clear();
+  }
   document.querySelectorAll('[data-booth-side]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.boothSide === side);
   });
 
-  // Update checklist labels for body vs close-up face mode
+  // Update checklist labels for body vs FaceID multi-angle mode
   const isFace = side === 'face';
   const labels = isFace
     ? {
-        full_body: 'Face centered in oval',
-        facing: 'Looking straight ahead',
+        full_body: 'Face centered in ring',
+        facing: 'Target head angle (Center / L / R / Up)',
         pose: 'Head level',
         quality: 'Sharpness & lighting',
         stillness: 'Holding still',
@@ -1233,27 +1251,46 @@ function drawBoothOverlay(analysis) {
     offX = (ow - drawW) * 0.5;
   }
 
-  // In Face mode, draw a crisp close-up oval guide + face keypoints
+  // In Face mode, draw a FaceID-style 4-angle verification ring + live keypoints
   if (booth.side === 'face') {
     const cx = offX + drawW * 0.5;
     const cy = offY + drawH * 0.48;
     const rx = drawH * 0.22;
     const ry = drawH * 0.30;
-    const ovalColor = analysis && analysis.ready ? '#39e5b6' : '#42f5c5';
+    const activeAngle = FACE_ANGLES[booth.faceAngleIdx] || 'center';
+
+    // 4 directional arc segments: up (top), right (viewer's right), center (bottom), left (viewer's left)
+    const arcs = [
+      { key: 'up', start: -Math.PI * 0.78, end: -Math.PI * 0.22, label: 'UP' },
+      { key: 'right', start: -Math.PI * 0.18, end: Math.PI * 0.18, label: 'RIGHT' },
+      { key: 'center', start: Math.PI * 0.22, end: Math.PI * 0.78, label: 'CENTER' },
+      { key: 'left', start: Math.PI * 0.82, end: Math.PI * 1.18, label: 'LEFT' },
+    ];
+
     boothCtx.save();
-    boothCtx.strokeStyle = ovalColor;
-    boothCtx.lineWidth = 3;
-    boothCtx.setLineDash([8, 6]);
-    boothCtx.beginPath();
-    boothCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    boothCtx.stroke();
+    for (const seg of arcs) {
+      const done = booth.capturedFaceAngles.has(seg.key);
+      const isCur = seg.key === activeAngle;
+      boothCtx.beginPath();
+      boothCtx.ellipse(cx, cy, rx, ry, 0, seg.start, seg.end);
+      boothCtx.lineWidth = isCur ? 6 : 4;
+      boothCtx.strokeStyle = done ? '#39e5b6' : isCur ? (analysis?.ready ? '#39e5b6' : '#f5b942') : '#3c465b';
+      boothCtx.stroke();
+    }
+
+    // Center badge showing progress (e.g., "2/4 · Turn LEFT")
+    const doneCount = booth.capturedFaceAngles.size;
+    boothCtx.font = '600 13px "JetBrains Mono", monospace';
+    boothCtx.textAlign = 'center';
+    boothCtx.fillStyle = '#edf0f5';
+    boothCtx.fillText(`FACE SCAN ${doneCount}/4 · ${activeAngle.toUpperCase()}`, cx, cy - ry - 14);
     boothCtx.restore();
 
     if (analysis && analysis.detected && analysis.keypoints) {
       boothCtx.fillStyle = analysis.ready ? '#39e5b6' : '#f5b942';
       for (const kp of analysis.keypoints) {
         boothCtx.beginPath();
-        boothCtx.arc(offX + (1 - kp.x) * drawW, offY + kp.y * drawH, 5, 0, Math.PI * 2);
+        boothCtx.arc(offX + (1 - kp.x) * drawW, offY + kp.y * drawH, 4, 0, Math.PI * 2);
         boothCtx.fill();
       }
     }
@@ -1304,58 +1341,83 @@ async function captureBoothPhoto() {
   if (!vw || !vh) return;
 
   const side = booth.side;
+  const targetSide = currentBoothTargetSide();
+  const isFace = side === 'face';
   booth.readySince = null;
   boothCountdown.hidden = true;
-  booth.cooldownUntil = performance.now() + 3000;
-  boothGuidance.textContent = 'Capturing 5-frame sharpness burst...';
+  booth.cooldownUntil = performance.now() + (isFace ? 1100 : 3000);
+  boothGuidance.textContent = isFace
+    ? `Capturing sharp ${FACE_ANGLES[booth.faceAngleIdx]} angle...`
+    : 'Capturing 5-frame sharpness burst...';
 
-  // Capture 5 full-resolution unmirrored frames over ~320ms and let the backend pick the sharpest
+  // Capture full-res sharpness burst (3 frames for fast FaceID angles, 5 frames for full body)
   const snapCanvas = document.createElement('canvas');
   snapCanvas.width = vw;
   snapCanvas.height = vh;
   const snapCtx = snapCanvas.getContext('2d');
 
+  const burstCount = isFace ? 3 : 5;
   const burstFiles = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < burstCount; i++) {
     snapCtx.drawImage(boothVideo, 0, 0, vw, vh);
     const blob = await new Promise((resolve) => snapCanvas.toBlob(resolve, 'image/jpeg', 0.95));
     if (blob) {
-      burstFiles.push(new File([blob], `camera_${side}_${i}.jpg`, { type: 'image/jpeg' }));
+      burstFiles.push(new File([blob], `camera_${targetSide}_${i}.jpg`, { type: 'image/jpeg' }));
     }
-    if (i < 4) await new Promise((r) => setTimeout(r, 70));
+    if (i < burstCount - 1) await new Promise((r) => setTimeout(r, 60));
   }
 
   // Flash & shutter chime
   boothFlash.classList.add('is-flashing');
-  playBeep(1040, 180);
-  setTimeout(() => boothFlash.classList.remove('is-flashing'), 140);
+  playBeep(isFace ? 880 + booth.faceAngleIdx * 110 : 1040, 140);
+  setTimeout(() => boothFlash.classList.remove('is-flashing'), 120);
 
-  booth.capturedSides.add(side);
+  if (isFace) {
+    const angle = FACE_ANGLES[booth.faceAngleIdx];
+    booth.capturedFaceAngles.add(angle);
 
-  // Upload sharpest burst frame & bake in background while booth advances
-  if (side === 'face') {
     const fd = new FormData();
-    fd.append('side', 'face');
+    fd.append('side', targetSide);
     for (const f of burstFiles) fd.append('files', f, f.name);
-    setStatus('Picking sharpest close-up face & applying to rig...');
+    setStatus(`Uploading ${angle} face angle...`);
+
     fetch('/api/camera/burst-upload', { method: 'POST', body: fd })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Face burst failed (${r.status})`))))
       .then((data) => {
-        state.faceId = data.photo_id;
+        state.faceViews[angle] = data.photo_id;
+        if (angle === 'center') state.faceId = data.photo_id;
         $('dropFace').classList.add('has-photo');
-        $('faceState').textContent = 'AI face scan';
+        $('faceState').textContent = `${Object.keys(state.faceViews).length}/4 face angles`;
         if (state.photos.front.id || state.photos.back.id) {
           return bakeTextureNow();
         }
-        setStatus('Face scan saved — now capture front & back');
+        setStatus(`Saved ${angle} face angle (${Object.keys(state.faceViews).length}/4)`);
       })
       .catch((err) => {
         console.error(err);
         setStatus(`Error: ${err.message}`);
       });
-  } else {
-    handleBurstUpload(side, burstFiles);
+
+    if (booth.faceAngleIdx < FACE_ANGLES.length - 1) {
+      booth.faceAngleIdx += 1;
+      const nextAngle = FACE_ANGLES[booth.faceAngleIdx];
+      const nextPrompts = {
+        left: 'Nice! Now turn your head LEFT (show right cheek & ear)',
+        right: 'Great! Now turn your head RIGHT (show left cheek & ear)',
+        up: 'Almost done! Tilt your chin slightly UP',
+      };
+      boothGuidance.textContent = nextPrompts[nextAngle] || `Next: ${nextAngle}`;
+      boothGuidance.classList.remove('is-ready');
+      return;
+    }
+
+    booth.capturedSides.add('face');
+    closeBooth();
+    return;
   }
+
+  booth.capturedSides.add(side);
+  handleBurstUpload(side, burstFiles);
 
   if (side === 'front' && !booth.capturedSides.has('back')) {
     setBoothSide('back');
@@ -1363,7 +1425,7 @@ async function captureBoothPhoto() {
     boothGuidance.classList.remove('is-ready');
   } else if (side === 'back' && !booth.capturedSides.has('face')) {
     setBoothSide('face');
-    boothGuidance.textContent = 'Back captured! Step close for your HD face scan...';
+    boothGuidance.textContent = 'Back captured! Step close for 4-angle Face Scan...';
     boothGuidance.classList.remove('is-ready');
   } else {
     closeBooth();
@@ -1385,7 +1447,7 @@ async function pollBoothFrame() {
     if (!blob || !booth.open) return;
 
     const fd = new FormData();
-    fd.append('target_side', booth.side);
+    fd.append('target_side', currentBoothTargetSide());
     fd.append('session_id', booth.sessionId);
     fd.append('file', blob, 'probe.jpg');
 
@@ -1418,14 +1480,15 @@ async function pollBoothFrame() {
         booth.lastBeepSec = null;
       }
       const elapsed = now - booth.readySince;
-      const holdMs = 1800;
-      const remainSec = Math.ceil((holdMs - elapsed) / 600);
+      const holdMs = booth.side === 'face' ? 750 : 1800;
+      const stepMs = booth.side === 'face' ? 375 : 600;
+      const remainSec = Math.ceil((holdMs - elapsed) / stepMs);
       if (remainSec > 0) {
         boothCountdown.hidden = false;
         boothCountdown.textContent = String(remainSec);
         if (booth.lastBeepSec !== remainSec) {
           booth.lastBeepSec = remainSec;
-          playBeep(660, 90);
+          playBeep(660, 80);
         }
       } else {
         await captureBoothPhoto();

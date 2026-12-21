@@ -417,8 +417,8 @@ def render_aligned_canvas(
     return warped
 
 
-def load_and_crop_face_closeup(image_bytes: bytes) -> np.ndarray:
-    """Load a selfie/headshot and align eyes & mouth precisely to male_casual.fbx face UV coordinates."""
+def load_and_crop_face_closeup(image_bytes: bytes, angle: str = "center") -> np.ndarray:
+    """Load a close-up face angle ('center'|'left'|'right'|'up') and align it precisely via FaceMesh."""
     pil_img = Image.open(io.BytesIO(image_bytes))
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     if max(pil_img.size) > 1280:
@@ -426,37 +426,50 @@ def load_and_crop_face_closeup(image_bytes: bytes) -> np.ndarray:
 
     rgb = np.asarray(pil_img, dtype=np.uint8)
     h, w = rgb.shape[:2]
-
-    # Target output canvas: 256 x 310 mapped to world X in [-0.095, +0.095], Y in [1.465, 1.695]
-    # On male_casual.fbx: eyes sit at Y=1.595 (v=0.435 from top), inter-eye dist ~0.062m (32.6% of 0.190m width)
     out_w, out_h = 256, 310
-    target_eye_y = out_h * 0.435
-    target_eye_span = out_w * 0.33
 
-    with mp.solutions.face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.4) as fd:
-        res = fd.process(rgb)
-        if not res.detections:
-            with mp.solutions.face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.35) as fd1:
-                res = fd1.process(rgb)
+    with mp.solutions.face_mesh.FaceMesh(
+        static_image_mode=True, max_num_faces=1, refine_landmarks=False, min_detection_confidence=0.35
+    ) as fm:
+        res = fm.process(rgb)
+        if res.multi_face_landmarks:
+            lms = res.multi_face_landmarks[0].landmark
+            forehead = np.array([lms[10].x * w, lms[10].y * h], dtype=np.float32)
+            chin = np.array([lms[152].x * w, lms[152].y * h], dtype=np.float32)
+            r_eye = np.array([lms[33].x * w, lms[33].y * h], dtype=np.float32)
+            l_eye = np.array([lms[263].x * w, lms[263].y * h], dtype=np.float32)
+            r_cheek = np.array([lms[234].x * w, lms[234].y * h], dtype=np.float32)
+            l_cheek = np.array([lms[454].x * w, lms[454].y * h], dtype=np.float32)
 
-        if res.detections:
-            kps = res.detections[0].location_data.relative_keypoints
-            # MediaPipe keypoints: 0=right_eye, 1=left_eye, 2=nose, 3=mouth
-            re = np.array([kps[0].x * w, kps[0].y * h], dtype=np.float32)
-            le = np.array([kps[1].x * w, kps[1].y * h], dtype=np.float32)
-            eye_mid = 0.5 * (re + le)
-            eye_vec = le - re
-            eye_dist = float(np.linalg.norm(eye_vec))
-
-            if eye_dist > 12.0:
-                # Level any slight head tilt & scale so eyes land on exact rig eye sockets
+            face_h = float(np.linalg.norm(chin - forehead))
+            if face_h > 24.0:
+                # Target vertical span: forehead (y=1.66) to chin (y=1.495) = 0.165m out of 0.230m -> 71.7% of out_h
+                scale = (out_h * 0.715) / face_h
+                eye_vec = l_eye - r_eye
                 angle_deg = float(np.degrees(np.arctan2(eye_vec[1], eye_vec[0])))
                 if abs(angle_deg) > 25.0:
                     angle_deg = 0.0
-                scale = target_eye_span / eye_dist
-                mat = cv2.getRotationMatrix2D((float(eye_mid[0]), float(eye_mid[1])), angle_deg, scale)
-                mat[0, 2] += (out_w * 0.5) - eye_mid[0]
-                mat[1, 2] += target_eye_y - eye_mid[1]
+
+                if angle == "left":
+                    # User turned head left -> right cheek/ear (r_cheek) is prominent
+                    anchor = np.array([r_cheek[0], 0.5 * (forehead[1] + chin[1])], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.50, out_h * 0.52], dtype=np.float32)
+                elif angle == "right":
+                    # User turned head right -> left cheek/ear (l_cheek) is prominent
+                    anchor = np.array([l_cheek[0], 0.5 * (forehead[1] + chin[1])], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.50, out_h * 0.52], dtype=np.float32)
+                elif angle == "up":
+                    # Tilted up -> center on chin & lower jaw
+                    anchor = np.array([0.5 * (r_eye[0] + l_eye[0]), chin[1]], dtype=np.float32)
+                    dst_pt = np.array([out_w * 0.50, out_h * 0.80], dtype=np.float32)
+                else:
+                    # Center front view -> lock eyes exactly onto rig eye sockets (v=0.435)
+                    anchor = 0.5 * (r_eye + l_eye)
+                    dst_pt = np.array([out_w * 0.50, out_h * 0.435], dtype=np.float32)
+
+                mat = cv2.getRotationMatrix2D((float(anchor[0]), float(anchor[1])), angle_deg, scale)
+                mat[0, 2] += float(dst_pt[0] - anchor[0])
+                mat[1, 2] += float(dst_pt[1] - anchor[1])
                 aligned = cv2.warpAffine(
                     rgb,
                     mat,

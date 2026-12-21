@@ -263,14 +263,34 @@ def _apply_psx_style(rgb: np.ndarray, face_mask: np.ndarray, style: PSXStylePara
     return body_q
 
 
+def _reinhard_lab_match(src_rgb_pts: np.ndarray, dst_rgb_pts: np.ndarray) -> np.ndarray:
+    """Color-match src RGB samples (N, 3) to dst RGB samples (N, 3) in LAB space."""
+    dst_u8 = np.clip(dst_rgb_pts, 0, 255).astype(np.uint8).reshape(1, -1, 3)
+    src_u8 = np.clip(src_rgb_pts, 0, 255).astype(np.uint8).reshape(1, -1, 3)
+    dst_lab = cv2.cvtColor(dst_u8, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
+    src_lab = cv2.cvtColor(src_u8, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
+
+    src_mean = src_lab.mean(axis=0)
+    dst_mean = dst_lab.mean(axis=0)
+    src_std = np.maximum(src_lab.std(axis=0), 4.0)
+    dst_std = np.maximum(dst_lab.std(axis=0), 4.0)
+    ratio = np.clip(dst_std / src_std, 0.78, 1.25)
+    matched_lab = (src_lab - src_mean) * (0.45 + 0.55 * ratio) + (0.25 * src_mean + 0.75 * dst_mean)
+    return cv2.cvtColor(
+        np.clip(matched_lab, 0, 255).astype(np.uint8).reshape(1, -1, 3),
+        cv2.COLOR_LAB2RGB,
+    )[0].astype(np.float32)
+
+
 def bake_psx_texture(
     rig: RigMeshData,
     front_canvas_rgba: np.ndarray | None,
     back_canvas_rgba: np.ndarray | None,
     style: PSXStyleParams,
     face_closeup_rgba: np.ndarray | None = None,
+    face_views: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
-    """Bake aligned front & back photos (plus optional close-up face) onto the rig's 256x256 UV map."""
+    """Bake aligned front & back photos + multi-angle FaceID head scan onto the rig's 256x256 UV map."""
     if front_canvas_rgba is None and back_canvas_rgba is None:
         raise ValueError("At least one photo (front or back) is required to bake a texture.")
 
@@ -323,16 +343,19 @@ def bake_psx_texture(
 
     blended = c_front * w_front[:, None] + c_back * w_back[:, None]
 
-    # Optional dedicated close-up face photo: LAB color-matched & elliptically feathered onto eyes/nose/mouth
-    if face_closeup_rgba is not None:
+    # Merge legacy single face_closeup_rgba into face_views dict
+    views: dict[str, np.ndarray] = dict(face_views or {})
+    if face_closeup_rgba is not None and "center" not in views:
+        views["center"] = face_closeup_rgba
+
+    # 1. Center close-up face: LAB color-matched & elliptically feathered onto front face (eyes/nose/mouth)
+    if "center" in views and views["center"] is not None:
         face_rgb = _lift_shadows_and_denoise(
-            face_closeup_rgba[:, :, :3],
+            views["center"][:, :, :3],
             shadow_lift=style.shadow_lift * 0.65,
             denoise=style.denoise * 0.35,
         )
         fh, fw = face_rgb.shape[:2]
-        # Elliptical face core on male_casual.fbx centered at (0.0, 1.575), covering eyes, nose, mouth, cheeks
-        # Keeps chin underside and hairline smoothly blended with the body photo (no dark sticker border!)
         in_face = (
             (pos[:, 1] >= 1.485)
             & (pos[:, 1] <= 1.665)
@@ -343,27 +366,8 @@ def bake_psx_texture(
             u_f = (pos[in_face, 0] + 0.095) / 0.190
             v_f = 1.0 - (pos[in_face, 1] - 1.465) / 0.230
             c_face = _bilinear_sample(face_rgb, u_f * (fw - 1), v_f * (fh - 1))
+            matched_rgb = _reinhard_lab_match(c_face, blended[in_face])
 
-            # Reinhard LAB color & exposure transfer from the body's existing face pixels -> close-up face
-            # Eliminates any lighting/white-balance mismatch between close-up selfie and full-body shot
-            dst_sample = np.clip(blended[in_face], 0, 255).astype(np.uint8).reshape(1, -1, 3)
-            src_sample = np.clip(c_face, 0, 255).astype(np.uint8).reshape(1, -1, 3)
-            dst_lab = cv2.cvtColor(dst_sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
-            src_lab = cv2.cvtColor(src_sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
-
-            # Match mean & gently match contrast (keep close-up facial contrast crisp)
-            src_mean = src_lab.mean(axis=0)
-            dst_mean = dst_lab.mean(axis=0)
-            src_std = np.maximum(src_lab.std(axis=0), 4.0)
-            dst_std = np.maximum(dst_lab.std(axis=0), 4.0)
-            ratio = np.clip(dst_std / src_std, 0.78, 1.25)
-            matched_lab = (src_lab - src_mean) * (0.45 + 0.55 * ratio) + (0.25 * src_mean + 0.75 * dst_mean)
-            matched_rgb = cv2.cvtColor(
-                np.clip(matched_lab, 0, 255).astype(np.uint8).reshape(1, -1, 3),
-                cv2.COLOR_LAB2RGB,
-            )[0].astype(np.float32)
-
-            # Smooth elliptical feather centered on (0.0, 1.572) so edges melt invisibly into jaw & hair
             rx = pos[in_face, 0] / 0.078
             ry = (pos[in_face, 1] - 1.572) / 0.082
             rad = np.sqrt(rx * rx + ry * ry)
@@ -372,6 +376,64 @@ def bake_psx_texture(
             norm_w = np.clip((nz[in_face] - 0.22) / 0.35, 0.0, 1.0)
             w_face = oval_w * norm_w
             blended[in_face] = blended[in_face] * (1.0 - w_face[:, None]) + matched_rgb * w_face[:, None]
+
+    # 2. Side profile views ('left' turn -> right cheek/ear on -X; 'right' turn -> left cheek/ear on +X)
+    nx = norm[:, 0]
+    ny = norm[:, 1]
+    for side_key, target_nx_sign in (("left", -1.0), ("right", 1.0)):
+        v_img = views.get(side_key)
+        if v_img is None:
+            continue
+        side_rgb = _lift_shadows_and_denoise(
+            v_img[:, :, :3],
+            shadow_lift=style.shadow_lift * 0.65,
+            denoise=style.denoise * 0.35,
+        )
+        sh, sw = side_rgb.shape[:2]
+        side_dot = nx * target_nx_sign
+        in_side = (
+            (pos[:, 1] >= 1.465)
+            & (pos[:, 1] <= 1.695)
+            & (side_dot > 0.32)
+            & (pos[:, 2] >= -0.095)
+            & (pos[:, 2] <= 0.095)
+        )
+        if np.any(in_side):
+            # Map Z (-0.095..+0.095) horizontally across side profile crop (ear -> cheek)
+            # For right cheek (-X, user turned left), nose (+Z) is toward image right (u -> 1)
+            # For left cheek (+X, user turned right), nose (+Z) is toward image left (u -> 0)
+            z_norm = (pos[in_side, 2] + 0.095) / 0.190
+            u_s = z_norm if target_nx_sign < 0 else (1.0 - z_norm)
+            v_s = 1.0 - (pos[in_side, 1] - 1.465) / 0.230
+            c_side = _bilinear_sample(side_rgb, u_s * (sw - 1), v_s * (sh - 1))
+            matched_side = _reinhard_lab_match(c_side, blended[in_side])
+
+            w_side = np.clip((side_dot[in_side] - 0.32) / 0.42, 0.0, 1.0)
+            w_side = w_side * w_side * (3.0 - 2.0 * w_side) * 0.85
+            blended[in_side] = blended[in_side] * (1.0 - w_side[:, None]) + matched_side * w_side[:, None]
+
+    # 3. Chin-up view ('up') -> clean chin underside & upper neck (eliminates under-chin shadow!)
+    if "up" in views and views["up"] is not None:
+        up_rgb = _lift_shadows_and_denoise(
+            views["up"][:, :, :3],
+            shadow_lift=style.shadow_lift * 0.65,
+            denoise=style.denoise * 0.35,
+        )
+        uh, uw = up_rgb.shape[:2]
+        in_chin = (
+            (pos[:, 1] >= 1.435)
+            & (pos[:, 1] <= 1.535)
+            & (np.abs(pos[:, 0]) <= 0.085)
+            & ((ny < -0.15) | ((pos[:, 1] <= 1.495) & (nz > 0.10)))
+        )
+        if np.any(in_chin):
+            u_u = (pos[in_chin, 0] + 0.095) / 0.190
+            v_u = 1.0 - (pos[in_chin, 1] - 1.435) / 0.180
+            c_up = _bilinear_sample(up_rgb, u_u * (uw - 1), v_u * (uh - 1))
+            matched_up = _reinhard_lab_match(c_up, blended[in_chin])
+
+            w_up = np.clip((1.535 - pos[in_chin, 1]) / 0.06, 0.0, 1.0) * 0.78
+            blended[in_chin] = blended[in_chin] * (1.0 - w_up[:, None]) + matched_up * w_up[:, None]
 
     raw_tex = np.zeros((UV_SIZE, UV_SIZE, 3), dtype=np.uint8)
     raw_tex[mask] = np.clip(np.round(blended), 0, 255).astype(np.uint8)

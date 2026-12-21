@@ -53,6 +53,7 @@ SKELETON_EDGES = [
 
 _POSE_DETECTOR = None
 _FACE_DETECTOR = None
+_FACE_MESH = None
 _PREV_LANDMARKS: dict[str, np.ndarray] = {}
 _PREV_FACE_PTS: dict[str, np.ndarray] = {}
 
@@ -71,26 +72,39 @@ def _get_pose_detector():
     return _POSE_DETECTOR
 
 
-def _get_face_detector():
-    global _FACE_DETECTOR
-    if _FACE_DETECTOR is None:
-        _FACE_DETECTOR = mp.solutions.face_detection.FaceDetection(
-            model_selection=0,  # Short-range high-accuracy webcam face model
+def _get_face_mesh():
+    global _FACE_MESH
+    if _FACE_MESH is None:
+        _FACE_MESH = mp.solutions.face_mesh.FaceMesh(
+            static_image_mode=False,
+            max_num_faces=1,
+            refine_landmarks=False,
             min_detection_confidence=0.55,
+            min_tracking_confidence=0.55,
         )
-    return _FACE_DETECTOR
+    return _FACE_MESH
 
 
-def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> dict:
-    """Analyze a close-up webcam frame for AI Face Capture (framing, straight gaze, level head, sharpness, stillness)."""
+def analyze_face_frame(
+    bgr_frame: np.ndarray,
+    target_angle: str = "center",
+    session_id: str = "default",
+) -> dict:
+    """Analyze a close-up webcam frame with MediaPipe FaceMesh for FaceID-style multi-angle capture.
+
+    target_angle: 'center' | 'left' | 'right' | 'up'
+      - 'left'  = user turns head to their left  -> exposes their RIGHT cheek & ear (nx > 0 on rig)
+      - 'right' = user turns head to their right -> exposes their LEFT cheek & ear  (nx < 0 on rig)
+      - 'up'    = user tilts chin slightly up    -> exposes clean chin underside & neck
+    """
     rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
     gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape
 
-    det = _get_face_detector()
-    res = det.process(rgb)
+    mesh = _get_face_mesh()
+    res = mesh.process(rgb)
 
-    if not res.detections:
+    if not res.multi_face_landmarks:
         _PREV_FACE_PTS.pop(session_id, None)
         blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         brightness = float(np.mean(gray))
@@ -98,7 +112,10 @@ def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> di
             "detected": False,
             "ready": False,
             "score": 0,
-            "guidance": "Step close so your face fills the oval guide",
+            "angle": target_angle,
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "guidance": "Step close so your face fills the ring",
             "checks": {
                 "full_body": False,
                 "facing": False,
@@ -111,63 +128,93 @@ def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> di
                 "brightness": round(brightness, 1),
                 "motion": 1.0,
             },
-            "face_box": None,
             "keypoints": [],
         }
 
-    d = res.detections[0]
-    box = d.location_data.relative_bounding_box
-    kps = d.location_data.relative_keypoints
-    # MediaPipe FaceDetection keypoints: 0=right_eye, 1=left_eye, 2=nose_tip, 3=mouth_center, 4=right_ear, 5=left_ear
-    re = (float(kps[0].x), float(kps[0].y))
-    le = (float(kps[1].x), float(kps[1].y))
-    nose = (float(kps[2].x), float(kps[2].y))
-    mouth = (float(kps[3].x), float(kps[3].y))
+    lms = res.multi_face_landmarks[0].landmark
 
-    cx = float(box.xmin + box.width * 0.5)
-    cy = float(box.ymin + box.height * 0.5)
-    fh = float(box.height)
-    fw = float(box.width)
+    # Key 3D FaceMesh landmarks:
+    # 1=nose_tip, 10=forehead_top, 152=chin, 234=right_cheek_edge, 454=left_cheek_edge,
+    # 33=right_eye_outer, 263=left_eye_outer, 13=mouth_center
+    nose = lms[1]
+    forehead = lms[10]
+    chin = lms[152]
+    r_cheek = lms[234]
+    l_cheek = lms[454]
+    r_eye = lms[33]
+    l_eye = lms[263]
+    mouth = lms[13]
+
+    xs = [lm.x for lm in lms]
+    ys = [lm.y for lm in lms]
+    xmin, xmax = min(xs), max(xs)
+    ymin, ymax = min(ys), max(ys)
+    cx = 0.5 * (xmin + xmax)
+    cy = 0.5 * (ymin + ymax)
+    fh = ymax - ymin
+
+    # Normalized head yaw (-1..+1):
+    # On raw unmirrored frame: l_cheek.x > r_cheek.x.
+    # Turning head to user's LEFT moves nose toward image RIGHT (higher x) -> yaw > 0.
+    # Turning head to user's RIGHT moves nose toward image LEFT (lower x) -> yaw < 0.
+    cheek_mid_x = 0.5 * (r_cheek.x + l_cheek.x)
+    cheek_half = max(abs(l_cheek.x - r_cheek.x) * 0.5, 1e-4)
+    yaw = float(np.clip((nose.x - cheek_mid_x) / cheek_half, -1.0, 1.0))
+
+    # Normalized head pitch (-1..+1):
+    # Tilting chin UP moves nose higher (smaller y) relative to forehead-chin midpoint -> pitch < 0.
+    vert_mid_y = 0.5 * (forehead.y + chin.y)
+    vert_half = max(abs(chin.y - forehead.y) * 0.5, 1e-4)
+    pitch = float(np.clip((nose.y - vert_mid_y) / vert_half, -1.0, 1.0))
 
     # 1. Framing (close-up size & centered)
-    good_size = 0.28 <= fh <= 0.78
-    centered = (0.34 <= cx <= 0.66) and (0.24 <= cy <= 0.72)
+    good_size = 0.28 <= fh <= 0.80
+    centered = (0.32 <= cx <= 0.68) and (0.22 <= cy <= 0.74)
     framing_ok = good_size and centered
 
-    # 2. Straight-ahead gaze (nose horizontally centered between eyes)
-    eye_dx = max(abs(le[0] - re[0]), 1e-4)
-    min_eye_x = min(le[0], re[0])
-    nose_ratio = (nose[0] - min_eye_x) / eye_dx
-    facing_ok = 0.32 <= nose_ratio <= 0.68
+    # 2. Target angle check (FaceID-style multi-angle verification)
+    if target_angle == "center":
+        angle_ok = abs(yaw) <= 0.16 and (-0.22 <= pitch <= 0.22)
+    elif target_angle == "left":
+        angle_ok = yaw >= 0.24 and abs(pitch) <= 0.30
+    elif target_angle == "right":
+        angle_ok = yaw <= -0.24 and abs(pitch) <= 0.30
+    elif target_angle == "up":
+        angle_ok = pitch <= -0.14 and abs(yaw) <= 0.22
+    else:
+        angle_ok = abs(yaw) <= 0.18
 
-    # 3. Level head (eyes horizontal)
-    level_ok = abs(le[1] - re[1]) <= 0.045
+    # 3. Roll/level check (eyes roughly horizontal)
+    level_ok = abs(l_eye.y - r_eye.y) <= 0.055
 
-    # 4. Sharpness & lighting on the face region
-    x0 = int(np.clip(box.xmin * w, 0, w - 2))
-    y0 = int(np.clip(box.ymin * h, 0, h - 2))
-    x1 = int(np.clip((box.xmin + box.width) * w, x0 + 2, w))
-    y1 = int(np.clip((box.ymin + box.height) * h, y0 + 2, h))
+    # 4. Sharpness & lighting on face region
+    x0 = int(np.clip(xmin * w, 0, w - 2))
+    y0 = int(np.clip(ymin * h, 0, h - 2))
+    x1 = int(np.clip(xmax * w, x0 + 2, w))
+    y1 = int(np.clip(ymax * h, y0 + 2, h))
     face_gray = gray[y0:y1, x0:x1]
     blur_var = float(cv2.Laplacian(face_gray, cv2.CV_64F).var())
     brightness = float(np.mean(face_gray))
-    sharp_ok = blur_var >= 28.0
-    light_ok = 48.0 <= brightness <= 232.0
+    sharp_ok = blur_var >= 26.0
+    light_ok = 46.0 <= brightness <= 235.0
     quality_ok = sharp_ok and light_ok
 
     # 5. Stillness
-    cur_vec = np.array([re, le, nose, mouth], dtype=np.float32)
+    cur_vec = np.array(
+        [[r_eye.x, r_eye.y], [l_eye.x, l_eye.y], [nose.x, nose.y], [mouth.x, mouth.y]],
+        dtype=np.float32,
+    )
     prev_vec = _PREV_FACE_PTS.get(session_id)
     if prev_vec is not None and prev_vec.shape == cur_vec.shape:
         motion = float(np.mean(np.linalg.norm(cur_vec - prev_vec, axis=1)))
     else:
         motion = 0.04
     _PREV_FACE_PTS[session_id] = cur_vec
-    still_ok = motion <= 0.012
+    still_ok = motion <= 0.014
 
     checks = {
         "full_body": framing_ok,
-        "facing": facing_ok,
+        "facing": angle_ok,
         "pose": level_ok,
         "quality": quality_ok,
         "stillness": still_ok,
@@ -176,26 +223,38 @@ def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> di
     ready = all(checks.values())
 
     if not good_size:
-        guidance = "Move closer so your face fills the oval" if fh < 0.28 else "Move slightly back from camera"
+        guidance = "Move closer so your face fills the ring" if fh < 0.28 else "Move slightly back"
     elif not centered:
-        guidance = "Center your face inside the oval guide"
-    elif not facing_ok:
-        guidance = "Look straight ahead into the camera"
+        guidance = "Center your face inside the ring"
+    elif not angle_ok:
+        if target_angle == "center":
+            guidance = "Look straight ahead into the camera"
+        elif target_angle == "left":
+            guidance = "Slowly turn your head LEFT (show right cheek & ear)"
+        elif target_angle == "right":
+            guidance = "Slowly turn your head RIGHT (show left cheek & ear)"
+        elif target_angle == "up":
+            guidance = "Tilt your chin slightly UP"
+        else:
+            guidance = "Look straight ahead"
     elif not level_ok:
         guidance = "Keep your head level"
     elif not light_ok:
-        guidance = "Face a light source for clearer detail" if brightness < 48 else "Reduce harsh glare on face"
+        guidance = "Face a light source for clearer detail" if brightness < 46 else "Reduce harsh glare"
     elif not sharp_ok:
         guidance = "Hold steady so camera focuses"
     elif not still_ok:
         guidance = "Hold still..."
     else:
-        guidance = "Perfect face lock! Capturing..."
+        guidance = f"Locked ({target_angle})! Capturing..."
 
     return {
         "detected": True,
         "ready": ready,
         "score": score,
+        "angle": target_angle,
+        "yaw": round(yaw, 3),
+        "pitch": round(pitch, 3),
         "guidance": guidance,
         "checks": checks,
         "metrics": {
@@ -203,17 +262,13 @@ def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> di
             "brightness": round(brightness, 1),
             "motion": round(motion, 4),
         },
-        "face_box": {
-            "x": round(float(box.xmin), 4),
-            "y": round(float(box.ymin), 4),
-            "w": round(fw, 4),
-            "h": round(fh, 4),
-        },
         "keypoints": [
-            {"x": round(re[0], 4), "y": round(re[1], 4)},
-            {"x": round(le[0], 4), "y": round(le[1], 4)},
-            {"x": round(nose[0], 4), "y": round(nose[1], 4)},
-            {"x": round(mouth[0], 4), "y": round(mouth[1], 4)},
+            {"x": round(float(r_eye.x), 4), "y": round(float(r_eye.y), 4)},
+            {"x": round(float(l_eye.x), 4), "y": round(float(l_eye.y), 4)},
+            {"x": round(float(nose.x), 4), "y": round(float(nose.y), 4)},
+            {"x": round(float(mouth.x), 4), "y": round(float(mouth.y), 4)},
+            {"x": round(float(r_cheek.x), 4), "y": round(float(r_cheek.y), 4)},
+            {"x": round(float(l_cheek.x), 4), "y": round(float(l_cheek.y), 4)},
         ],
     }
 

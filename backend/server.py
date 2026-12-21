@@ -85,6 +85,7 @@ class BakeRequest(BaseModel):
     front_id: Optional[str] = None
     back_id: Optional[str] = None
     face_id: Optional[str] = None
+    face_views: dict[str, str] = {}
     front_align: AlignModel = AlignModel()
     back_align: AlignModel = AlignModel()
     style: StyleModel = StyleModel()
@@ -186,6 +187,9 @@ async def upload_photo(
     return _store_and_align_photo(raw_bytes, side, remove_bg, cutout_model)
 
 
+FACE_SIDES = {"face": "center", "face_center": "center", "face_left": "left", "face_right": "right", "face_up": "up"}
+
+
 @app.post("/api/camera/burst-upload")
 async def burst_upload_photo(
     side: str = Form(...),
@@ -193,23 +197,25 @@ async def burst_upload_photo(
     cutout_model: str = Form(DEFAULT_CUTOUT_MODEL),
     files: list[UploadFile] = File(...),
 ):
-    if side not in ("front", "back", "face"):
-        raise HTTPException(status_code=400, detail="side must be 'front', 'back', or 'face'")
+    if side not in ("front", "back") and side not in FACE_SIDES:
+        raise HTTPException(status_code=400, detail="Unsupported side")
     frames_bytes = [await f.read() for f in files]
     frames_bytes = [b for b in frames_bytes if b]
     if not frames_bytes:
         raise HTTPException(status_code=400, detail="No burst frames provided")
 
     best_bytes, sharpness = pick_sharpest_frame(frames_bytes)
-    if side == "face":
-        rgba = load_and_crop_face_closeup(best_bytes)
+    if side in FACE_SIDES:
+        angle = FACE_SIDES[side]
+        rgba = load_and_crop_face_closeup(best_bytes, angle=angle)
         if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
             PHOTO_STORE.pop(next(iter(PHOTO_STORE)), None)
         photo_id = uuid.uuid4().hex[:12]
         PHOTO_STORE[photo_id] = {"rgba": rgba, "landmarks": {}}
         return {
             "photo_id": photo_id,
-            "side": "face",
+            "side": side,
+            "angle": angle,
             "width": int(rgba.shape[1]),
             "height": int(rgba.shape[0]),
             "pose_detected": True,
@@ -290,7 +296,20 @@ def bake_texture(req: BakeRequest):
     face_entry = PHOTO_STORE.get(req.face_id) if req.face_id else None
     face_rgba = face_entry["rgba"] if face_entry is not None else None
 
-    baked_rgba = bake_psx_texture(RIG, front_canvas, back_canvas, style, face_closeup_rgba=face_rgba)
+    face_views_rgba: dict[str, np.ndarray] = {}
+    for angle_key, pid in (req.face_views or {}).items():
+        ent = PHOTO_STORE.get(pid)
+        if ent is not None:
+            face_views_rgba[angle_key] = ent["rgba"]
+
+    baked_rgba = bake_psx_texture(
+        RIG,
+        front_canvas,
+        back_canvas,
+        style,
+        face_closeup_rgba=face_rgba,
+        face_views=face_views_rgba,
+    )
     png_bytes = _rgba_to_png_bytes(baked_rgba)
     return Response(
         content=png_bytes,
@@ -345,15 +364,15 @@ async def camera_analyze(
     session_id: str = Form("default"),
     file: UploadFile = File(...),
 ):
-    if target_side not in ("front", "back", "face"):
-        raise HTTPException(status_code=400, detail="target_side must be 'front', 'back', or 'face'")
+    if target_side not in ("front", "back") and target_side not in FACE_SIDES:
+        raise HTTPException(status_code=400, detail="Unsupported target_side")
     raw = await file.read()
     arr = np.frombuffer(raw, dtype=np.uint8)
     frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if frame is None:
         raise HTTPException(status_code=400, detail="Could not decode camera frame")
-    if target_side == "face":
-        return analyze_face_frame(frame, session_id=session_id)
+    if target_side in FACE_SIDES:
+        return analyze_face_frame(frame, target_angle=FACE_SIDES[target_side], session_id=session_id)
     return analyze_camera_frame(frame, target_side=target_side, session_id=session_id)
 
 
