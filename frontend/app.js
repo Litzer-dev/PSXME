@@ -116,15 +116,10 @@ function createPSXMaterial(mapTexture) {
         snapped.xyz *= gl_Position.w;
         gl_Position = snapped;
       }
-      vPsxW = max(gl_Position.w, 0.0001);`
-    );
-
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <uv_vertex>',
-      `#include <uv_vertex>
+      vPsxW = max(gl_Position.w, 0.0001);
       #ifdef USE_MAP
         if (uUseAffine > 0.5) {
-          vMapUv *= max(gl_Position.w, 0.0001);
+          vMapUv *= vPsxW;
         }
       #endif`
     );
@@ -155,9 +150,9 @@ function configurePSXTexture(tex) {
   return tex;
 }
 
-function applyTextureToRig(url) {
-  const loader = new THREE.TextureLoader();
-  loader.load(url, (tex) => {
+function applyTextureToRig(blobOrUrl) {
+  const applyImg = (img) => {
+    const tex = new THREE.Texture(img);
     configurePSXTexture(tex);
     if (currentTexture) currentTexture.dispose();
     currentTexture = tex;
@@ -172,7 +167,23 @@ function applyTextureToRig(url) {
         mesh.material.needsUpdate = true;
       }
     }
-  });
+  };
+
+  if (blobOrUrl instanceof Blob) {
+    const objUrl = URL.createObjectURL(blobOrUrl);
+    const img = new Image();
+    img.onload = () => {
+      applyImg(img);
+      URL.revokeObjectURL(objUrl);
+    };
+    img.onerror = () => URL.revokeObjectURL(objUrl);
+    img.src = objUrl;
+  } else {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => applyImg(img);
+    img.src = blobOrUrl;
+  }
 }
 
 function updateViewportResolution() {
@@ -339,7 +350,7 @@ async function initRig() {
           boneRestQuats[child.name] = child.quaternion.clone();
         }
         if (child.isMesh) {
-          child.material = createPSXMaterial(defaultTex);
+          child.material = createPSXMaterial(currentTexture || defaultTex);
           rigMeshes.push(child);
         }
       });
@@ -514,7 +525,7 @@ setupDropzone('back', 'dropBack', 'inputBack');
 
 function setActiveSide(side) {
   state.activeSide = side;
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
+  document.querySelectorAll('.tab-btn[data-side]').forEach((btn) => {
     const active = btn.dataset.side === side;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
@@ -523,7 +534,7 @@ function setActiveSide(side) {
   drawAlignmentCanvas();
 }
 
-document.querySelectorAll('.tab-btn').forEach((btn) => {
+document.querySelectorAll('.tab-btn[data-side]').forEach((btn) => {
   btn.addEventListener('click', () => setActiveSide(btn.dataset.side));
 });
 
@@ -549,8 +560,12 @@ function scheduleBake(delayMs = 120) {
 
 async function bakeTextureNow() {
   if (!state.photos.front.id && !state.photos.back.id) return;
-  if (state.isBaking) return;
+  if (state.isBaking) {
+    state.pendingBake = true;
+    return;
+  }
   state.isBaking = true;
+  state.pendingBake = false;
   setStatus('Baking PSX UV texture...');
 
   const payload = {
@@ -578,13 +593,17 @@ async function bakeTextureNow() {
 
     atlasPreview.src = state.bakedBlobUrl;
     atlasMode.textContent = `${payload.style.tex_res}px · ${payload.style.color_bits}b`;
-    applyTextureToRig(state.bakedBlobUrl);
+    applyTextureToRig(blob);
     setStatus(`Baked PSX texture in ${ms}ms`);
   } catch (err) {
     console.error(err);
     setStatus(`Bake error: ${err.message}`);
   } finally {
     state.isBaking = false;
+    if (state.pendingBake) {
+      state.pendingBake = false;
+      bakeTextureNow();
+    }
   }
 }
 
