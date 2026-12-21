@@ -418,7 +418,7 @@ def render_aligned_canvas(
 
 
 def load_and_crop_face_closeup(image_bytes: bytes) -> np.ndarray:
-    """Load a selfie/headshot and auto-crop tightly around the face using MediaPipe Face Detection."""
+    """Load a selfie/headshot and align eyes & mouth precisely to male_casual.fbx face UV coordinates."""
     pil_img = Image.open(io.BytesIO(image_bytes))
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     if max(pil_img.size) > 1280:
@@ -427,21 +427,45 @@ def load_and_crop_face_closeup(image_bytes: bytes) -> np.ndarray:
     rgb = np.asarray(pil_img, dtype=np.uint8)
     h, w = rgb.shape[:2]
 
-    with mp.solutions.face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.45) as fd:
-        res = fd.process(rgb)
-        if res.detections:
-            box = res.detections[0].location_data.relative_bounding_box
-            cx = (box.xmin + box.width * 0.5) * w
-            cy = (box.ymin + box.height * 0.48) * h
-            fw = box.width * w * 1.45
-            fh = fw * (230.0 / 190.0)  # Match rig face projection aspect ratio (0.190 x 0.230m)
-            x0 = int(max(0, round(cx - fw * 0.5)))
-            y0 = int(max(0, round(cy - fh * 0.5)))
-            x1 = int(min(w, round(cx + fw * 0.5)))
-            y1 = int(min(h, round(cy + fh * 0.5)))
-            if (x1 - x0) > 32 and (y1 - y0) > 32:
-                rgb = rgb[y0:y1, x0:x1]
+    # Target output canvas: 256 x 310 mapped to world X in [-0.095, +0.095], Y in [1.465, 1.695]
+    # On male_casual.fbx: eyes sit at Y=1.595 (v=0.435 from top), inter-eye dist ~0.062m (32.6% of 0.190m width)
+    out_w, out_h = 256, 310
+    target_eye_y = out_h * 0.435
+    target_eye_span = out_w * 0.33
 
-    resized = cv2.resize(rgb, (256, 310), interpolation=cv2.INTER_AREA)
-    return np.dstack([resized, np.full((310, 256), 255, dtype=np.uint8)])
+    with mp.solutions.face_detection.FaceDetection(model_selection=0, min_detection_confidence=0.4) as fd:
+        res = fd.process(rgb)
+        if not res.detections:
+            with mp.solutions.face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.35) as fd1:
+                res = fd1.process(rgb)
+
+        if res.detections:
+            kps = res.detections[0].location_data.relative_keypoints
+            # MediaPipe keypoints: 0=right_eye, 1=left_eye, 2=nose, 3=mouth
+            re = np.array([kps[0].x * w, kps[0].y * h], dtype=np.float32)
+            le = np.array([kps[1].x * w, kps[1].y * h], dtype=np.float32)
+            eye_mid = 0.5 * (re + le)
+            eye_vec = le - re
+            eye_dist = float(np.linalg.norm(eye_vec))
+
+            if eye_dist > 12.0:
+                # Level any slight head tilt & scale so eyes land on exact rig eye sockets
+                angle_deg = float(np.degrees(np.arctan2(eye_vec[1], eye_vec[0])))
+                if abs(angle_deg) > 25.0:
+                    angle_deg = 0.0
+                scale = target_eye_span / eye_dist
+                mat = cv2.getRotationMatrix2D((float(eye_mid[0]), float(eye_mid[1])), angle_deg, scale)
+                mat[0, 2] += (out_w * 0.5) - eye_mid[0]
+                mat[1, 2] += target_eye_y - eye_mid[1]
+                aligned = cv2.warpAffine(
+                    rgb,
+                    mat,
+                    (out_w, out_h),
+                    flags=cv2.INTER_LANCZOS4,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
+                return np.dstack([aligned, np.full((out_h, out_w), 255, dtype=np.uint8)])
+
+    resized = cv2.resize(rgb, (out_w, out_h), interpolation=cv2.INTER_AREA)
+    return np.dstack([resized, np.full((out_h, out_w), 255, dtype=np.uint8)])
 

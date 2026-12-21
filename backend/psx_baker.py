@@ -189,7 +189,10 @@ def _quantize_psx_rgb(img_u8: np.ndarray, style: PSXStyleParams) -> np.ndarray:
 
     f_img = img_u8.astype(np.float32)
     if style.dither_strength > 0.001 and bits < 8:
-        f_img = f_img + bayer_tiled * step * style.dither_strength
+        # Taper dithering in deep blacks (<28 luma) so black shirts/pants don't get greenish checker noise
+        luma = 0.299 * f_img[:, :, 0] + 0.587 * f_img[:, :, 1] + 0.114 * f_img[:, :, 2]
+        dark_fade = np.clip((luma - 10.0) / 22.0, 0.0, 1.0)[:, :, None]
+        f_img = f_img + bayer_tiled * step * style.dither_strength * dark_fade
 
     quant = np.round(np.clip(f_img, 0.0, 255.0) / step) * step
     quant_u8 = np.clip(np.round(quant), 0, 255).astype(np.uint8)
@@ -320,31 +323,55 @@ def bake_psx_texture(
 
     blended = c_front * w_front[:, None] + c_back * w_back[:, None]
 
-    # Optional dedicated close-up face photo projected cleanly onto the front face vertices
+    # Optional dedicated close-up face photo: LAB color-matched & elliptically feathered onto eyes/nose/mouth
     if face_closeup_rgba is not None:
         face_rgb = _lift_shadows_and_denoise(
             face_closeup_rgba[:, :, :3],
-            shadow_lift=style.shadow_lift * 0.7,
-            denoise=style.denoise * 0.4,
+            shadow_lift=style.shadow_lift * 0.65,
+            denoise=style.denoise * 0.35,
         )
         fh, fw = face_rgb.shape[:2]
-        # Face bounding region on male_casual.fbx: X in [-0.095, +0.095], Y in [1.465, 1.695], nz > 0.15
+        # Elliptical face core on male_casual.fbx centered at (0.0, 1.575), covering eyes, nose, mouth, cheeks
+        # Keeps chin underside and hairline smoothly blended with the body photo (no dark sticker border!)
         in_face = (
-            (pos[:, 1] >= 1.465)
-            & (pos[:, 1] <= 1.695)
-            & (np.abs(pos[:, 0]) <= 0.105)
-            & (nz > 0.15)
+            (pos[:, 1] >= 1.485)
+            & (pos[:, 1] <= 1.665)
+            & (np.abs(pos[:, 0]) <= 0.088)
+            & (nz > 0.22)
         )
         if np.any(in_face):
             u_f = (pos[in_face, 0] + 0.095) / 0.190
             v_f = 1.0 - (pos[in_face, 1] - 1.465) / 0.230
             c_face = _bilinear_sample(face_rgb, u_f * (fw - 1), v_f * (fh - 1))
-            # Soft feather near outer face boundary and grazing normal angles
-            edge_x = np.clip(1.0 - np.abs(pos[in_face, 0]) / 0.105, 0.0, 1.0)
-            edge_y = np.clip(np.minimum(pos[in_face, 1] - 1.465, 1.695 - pos[in_face, 1]) / 0.035, 0.0, 1.0)
-            edge_n = np.clip((nz[in_face] - 0.15) / 0.30, 0.0, 1.0)
-            w_face = np.clip(edge_x * 2.5, 0.0, 1.0) * edge_y * edge_n
-            blended[in_face] = blended[in_face] * (1.0 - w_face[:, None]) + c_face * w_face[:, None]
+
+            # Reinhard LAB color & exposure transfer from the body's existing face pixels -> close-up face
+            # Eliminates any lighting/white-balance mismatch between close-up selfie and full-body shot
+            dst_sample = np.clip(blended[in_face], 0, 255).astype(np.uint8).reshape(1, -1, 3)
+            src_sample = np.clip(c_face, 0, 255).astype(np.uint8).reshape(1, -1, 3)
+            dst_lab = cv2.cvtColor(dst_sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
+            src_lab = cv2.cvtColor(src_sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0]
+
+            # Match mean & gently match contrast (keep close-up facial contrast crisp)
+            src_mean = src_lab.mean(axis=0)
+            dst_mean = dst_lab.mean(axis=0)
+            src_std = np.maximum(src_lab.std(axis=0), 4.0)
+            dst_std = np.maximum(dst_lab.std(axis=0), 4.0)
+            ratio = np.clip(dst_std / src_std, 0.78, 1.25)
+            matched_lab = (src_lab - src_mean) * (0.45 + 0.55 * ratio) + (0.25 * src_mean + 0.75 * dst_mean)
+            matched_rgb = cv2.cvtColor(
+                np.clip(matched_lab, 0, 255).astype(np.uint8).reshape(1, -1, 3),
+                cv2.COLOR_LAB2RGB,
+            )[0].astype(np.float32)
+
+            # Smooth elliptical feather centered on (0.0, 1.572) so edges melt invisibly into jaw & hair
+            rx = pos[in_face, 0] / 0.078
+            ry = (pos[in_face, 1] - 1.572) / 0.082
+            rad = np.sqrt(rx * rx + ry * ry)
+            oval_w = np.clip((1.08 - rad) / 0.42, 0.0, 1.0)
+            oval_w = oval_w * oval_w * (3.0 - 2.0 * oval_w)
+            norm_w = np.clip((nz[in_face] - 0.22) / 0.35, 0.0, 1.0)
+            w_face = oval_w * norm_w
+            blended[in_face] = blended[in_face] * (1.0 - w_face[:, None]) + matched_rgb * w_face[:, None]
 
     raw_tex = np.zeros((UV_SIZE, UV_SIZE, 3), dtype=np.uint8)
     raw_tex[mask] = np.clip(np.round(blended), 0, 255).astype(np.uint8)

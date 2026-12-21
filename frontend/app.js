@@ -132,53 +132,48 @@ function applyHairMeshMorph() {
       let dy = 0;
       let dz = 0;
 
-      // Only deform vertices in the head/hair region (wy >= 1.43m)
-      if (wy >= 1.43) {
-        // Protect core facial features (eyes, nose, mouth) from geometry distortion
-        const faceFront = smoothstep(0.025, 0.055, wz);
-        const faceHeight = 1.0 - smoothstep(1.605, 1.655, wy);
-        const faceCenter = 1.0 - smoothstep(0.055, 0.085, Math.abs(wx));
+      // Only deform vertices in the head/hair region (wy >= 1.44m)
+      if (wy >= 1.44) {
+        // Protect ONLY the inner facial features (eyes, nose, mouth) so forehead/hairline blends smoothly
+        const faceFront = smoothstep(0.04, 0.075, wz);
+        const faceHeight = (1.0 - smoothstep(1.59, 1.64, wy)) * smoothstep(1.46, 1.50, wy);
+        const faceCenter = 1.0 - smoothstep(0.045, 0.078, Math.abs(wx));
         const faceProtect = faceFront * faceHeight * faceCenter;
         const hairAllow = 1.0 - faceProtect;
 
         if (hairAllow > 0.001) {
-          // 1. Crown / top hair height
-          const crownW = smoothstep(1.58, 1.71, wy) * hairAllow;
-          dy += crownDy * crownW;
+          // 1. Smooth dome height & radial volume from skull center (0, 1.58, -0.01) — no forehead shelf!
+          const domeW = smoothstep(1.54, 1.70, wy) * hairAllow;
+          dy += crownDy * domeW;
 
-          // 2. Hair volume / width around temples, sides & upper crown
-          const sideY = smoothstep(1.48, 1.59, wy);
-          const sideX = smoothstep(0.02, 0.075, Math.abs(wx));
-          const sideW = sideY * hairAllow;
+          // 2. Smooth hair volume / width around crown, temples & back
+          const sideW = smoothstep(1.48, 1.62, wy) * hairAllow;
           dx += wx * (widthScale - 1.0) * sideW;
-          // Slightly puff front-upper hairline & back depth proportionally to volume
-          if (wz < 0.01) {
-            dz += wz * (widthScale - 1.0) * 0.65 * sideW;
-          } else if (wy > 1.63) {
-            dz += wz * (widthScale - 1.0) * 0.45 * crownW;
+          if (wz < 0.02) {
+            dz += (wz - 0.01) * (widthScale - 1.0) * 0.6 * sideW;
           }
 
-          // 3. Back hair depth / fullness
-          const backW = smoothstep(0.0, -0.045, wz) * smoothstep(1.46, 1.60, wy) * hairAllow;
+          // 3. Back hair fullness
+          const backW = smoothstep(0.0, -0.05, wz) * smoothstep(1.48, 1.62, wy) * hairAllow;
           dz += backVol * backW;
 
-          // 4. Long hair extension (pulls lower back & side hair downward & slightly outward over neck/shoulders)
+          // 4. Long hair extension (pulls lower back & side hair downward smoothly over neck)
           if (backLen > 0.005) {
             const lowerBack =
-              smoothstep(0.02, -0.025, wz) *
-              (1.0 - smoothstep(1.57, 1.66, wy)) *
-              smoothstep(1.43, 1.48, wy) *
+              smoothstep(0.01, -0.03, wz) *
+              (1.0 - smoothstep(1.56, 1.65, wy)) *
+              smoothstep(1.44, 1.49, wy) *
               hairAllow;
             const sideLong =
-              sideX *
-              (1.0 - smoothstep(1.56, 1.64, wy)) *
-              smoothstep(1.45, 1.50, wy) *
+              smoothstep(0.04, 0.08, Math.abs(wx)) *
+              (1.0 - smoothstep(1.55, 1.63, wy)) *
+              smoothstep(1.46, 1.51, wy) *
               hairAllow *
-              0.55;
+              0.45;
             const longW = Math.min(1.0, lowerBack + sideLong);
-            dy -= backLen * 0.145 * longW;
-            dx += Math.sign(wx) * backLen * 0.028 * longW;
-            dz -= backLen * 0.025 * lowerBack;
+            dy -= backLen * 0.13 * longW;
+            dx += Math.sign(wx) * backLen * 0.022 * longW;
+            dz -= backLen * 0.02 * lowerBack;
           }
         }
       }

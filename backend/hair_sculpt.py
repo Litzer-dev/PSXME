@@ -59,9 +59,14 @@ def estimate_hair_profile(
         return default_profile
 
     ys, xs = np.where(head_mask)
-    top_hair_py = float(y_top_px + np.percentile(ys, 0.5))
+    top_hair_py = float(y_top_px + np.percentile(ys, 1.0))
     user_crown_y = _canvas_y_to_world(top_hair_py)
-    crown_dy = float(np.clip(user_crown_y - RIG_CROWN_Y, -0.045, 0.095))
+    raw_crown_dy = user_crown_y - RIG_CROWN_Y
+    # Deadzone normal short/medium hair (±2.5cm) so ordinary hairstyles stay smooth & natural without crown bumps
+    if abs(raw_crown_dy) < 0.025:
+        crown_dy = 0.0
+    else:
+        crown_dy = float(np.clip((raw_crown_dy - np.sign(raw_crown_dy) * 0.025) * 0.65, -0.025, 0.065))
 
     # Sample horizontal hair half-widths across 10 vertical slices from y=1.46 to y=1.74
     slice_ys = np.linspace(1.46, 1.74, 10)
@@ -80,12 +85,17 @@ def estimate_hair_profile(
         else:
             hw = 0.0
         slice_half_ws.append(round(float(hw), 4))
-        if 1.56 <= sy <= 1.70 and hw > 0.04:
+        if 1.58 <= sy <= 1.70 and hw > 0.04:
             upper_widths.append(hw)
 
     if upper_widths:
         mean_hw = float(np.mean(upper_widths))
-        width_scale = float(np.clip(mean_hw / RIG_HEAD_HALF_W, 0.82, 1.45))
+        raw_ws = mean_hw / RIG_HEAD_HALF_W
+        # Deadzone normal head widths (0.90..1.14) so short hair doesn't puff out the temples
+        if 0.90 <= raw_ws <= 1.14:
+            width_scale = 1.0
+        else:
+            width_scale = float(np.clip(1.0 + (raw_ws - 1.0) * 0.55, 0.90, 1.32))
     else:
         width_scale = 1.0
 
