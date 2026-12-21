@@ -1096,7 +1096,7 @@ const boothMetrics = $('boothMetrics');
 const boothCountdown = $('boothCountdown');
 const boothFlash = $('boothFlash');
 
-const FACE_ANGLES = ['center', 'left', 'right', 'up'];
+const FACE_ANGLES = ['left', 'right'];
 
 const booth = {
   open: false,
@@ -1116,7 +1116,7 @@ const booth = {
 
 function currentBoothTargetSide() {
   if (booth.side === 'face') {
-    const angle = FACE_ANGLES[booth.faceAngleIdx] || 'center';
+    const angle = FACE_ANGLES[booth.faceAngleIdx] || 'left';
     return `face_${angle}`;
   }
   return booth.side;
@@ -1158,8 +1158,8 @@ function setBoothSide(side) {
   const isFace = side === 'face';
   const labels = isFace
     ? {
-        full_body: 'Face centered in ring',
-        facing: 'Target head angle (Center / L / R / Up)',
+        full_body: 'Head centered in ring',
+        facing: 'Target side angle (Turn Left / Turn Right)',
         pose: 'Head level',
         quality: 'Sharpness & lighting',
         stillness: 'Holding still',
@@ -1201,7 +1201,7 @@ async function openBooth(initialSide = 'front') {
     await boothVideo.play();
     boothGuidance.textContent =
       initialSide === 'face'
-        ? 'Step close so your face fills the oval guide'
+        ? 'Turn your head LEFT to scan your right cheek & ear'
         : 'Step into frame so your full body fits the outline';
     booth.timer = setInterval(pollBoothFrame, 130);
   } catch (err) {
@@ -1251,20 +1251,17 @@ function drawBoothOverlay(analysis) {
     offX = (ow - drawW) * 0.5;
   }
 
-  // In Face mode, draw a FaceID-style 4-angle verification ring + live keypoints
+  // In Side Scan mode, draw a 2-arc Left/Right profile ring + live keypoints
   if (booth.side === 'face') {
     const cx = offX + drawW * 0.5;
     const cy = offY + drawH * 0.48;
     const rx = drawH * 0.22;
     const ry = drawH * 0.30;
-    const activeAngle = FACE_ANGLES[booth.faceAngleIdx] || 'center';
+    const activeAngle = FACE_ANGLES[booth.faceAngleIdx] || 'left';
 
-    // 4 directional arc segments: up (top), right (viewer's right), center (bottom), left (viewer's left)
     const arcs = [
-      { key: 'up', start: -Math.PI * 0.78, end: -Math.PI * 0.22, label: 'UP' },
-      { key: 'right', start: -Math.PI * 0.18, end: Math.PI * 0.18, label: 'RIGHT' },
-      { key: 'center', start: Math.PI * 0.22, end: Math.PI * 0.78, label: 'CENTER' },
-      { key: 'left', start: Math.PI * 0.82, end: Math.PI * 1.18, label: 'LEFT' },
+      { key: 'left', start: Math.PI * 0.62, end: Math.PI * 1.38, label: 'LEFT' },
+      { key: 'right', start: -Math.PI * 0.38, end: Math.PI * 0.38, label: 'RIGHT' },
     ];
 
     boothCtx.save();
@@ -1278,12 +1275,11 @@ function drawBoothOverlay(analysis) {
       boothCtx.stroke();
     }
 
-    // Center badge showing progress (e.g., "2/4 · Turn LEFT")
     const doneCount = booth.capturedFaceAngles.size;
     boothCtx.font = '600 13px "JetBrains Mono", monospace';
     boothCtx.textAlign = 'center';
     boothCtx.fillStyle = '#edf0f5';
-    boothCtx.fillText(`FACE SCAN ${doneCount}/4 · ${activeAngle.toUpperCase()}`, cx, cy - ry - 14);
+    boothCtx.fillText(`SIDE SCAN ${doneCount}/2 · TURN ${activeAngle.toUpperCase()}`, cx, cy - ry - 14);
     boothCtx.restore();
 
     if (analysis && analysis.detected && analysis.keypoints) {
@@ -1385,13 +1381,13 @@ async function captureBoothPhoto() {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Face burst failed (${r.status})`))))
       .then((data) => {
         state.faceViews[angle] = data.photo_id;
-        if (angle === 'center') state.faceId = data.photo_id;
         $('dropFace').classList.add('has-photo');
-        $('faceState').textContent = `${Object.keys(state.faceViews).length}/4 face angles`;
+        const sideCount = ['left', 'right'].filter((k) => state.faceViews[k]).length;
+        $('faceState').textContent = `${sideCount}/2 side angles`;
         if (state.photos.front.id || state.photos.back.id) {
           return bakeTextureNow();
         }
-        setStatus(`Saved ${angle} face angle (${Object.keys(state.faceViews).length}/4)`);
+        setStatus(`Saved ${angle} side scan (${sideCount}/2)`);
       })
       .catch((err) => {
         console.error(err);
@@ -1425,7 +1421,7 @@ async function captureBoothPhoto() {
     boothGuidance.classList.remove('is-ready');
   } else if (side === 'back' && !booth.capturedSides.has('face')) {
     setBoothSide('face');
-    boothGuidance.textContent = 'Back captured! Step close for 4-angle Face Scan...';
+    boothGuidance.textContent = 'Back captured! Step closer to scan LEFT & RIGHT head sides...';
     boothGuidance.classList.remove('is-ready');
   } else {
     closeBooth();
