@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import uuid
+import warnings
 from pathlib import Path
 from typing import Optional
+
+os.environ.setdefault("GLOG_minloglevel", "2")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+warnings.filterwarnings("ignore", category=UserWarning, module="google.protobuf")
 
 import cv2
 import numpy as np
