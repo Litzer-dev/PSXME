@@ -156,10 +156,6 @@ function removeHairShell() {
 
 function updateHairShellTransform() {
   if (!hairShellMesh || !hairShellRestWorld) return;
-  const enabled = $('chkAutoHair').checked;
-  hairShellMesh.visible = enabled;
-  if (!enabled) return;
-
   const headBone = bonesByName['head'];
   if (!headBone) return;
 
@@ -207,11 +203,7 @@ function buildHairShellFromProfile(hp) {
     return;
   }
   badge.textContent = `AI Hair: ${hp.style_label}`;
-  hairState.needsMesh = Boolean(hp.needs_mesh);
   hairState.hasData = Boolean(hp.mesh && hp.mesh.positions && hp.mesh.indices);
-
-  // Only auto-enable the 3D hair shell when AI detects hair extending past the base skull
-  $('chkAutoHair').checked = hairState.needsMesh;
 
   if (!hairState.hasData || !bonesByName['head']) return;
 
@@ -455,6 +447,13 @@ async function initRig() {
   const info = await fetch('/api/rig/info').then((r) => r.json());
   state.rigInfo = info;
   hudRig.textContent = `${info.vertices} verts · ${info.triangles} tris`;
+  if (info.hardware) {
+    const hwEl = $('hwBadge');
+    hwEl.textContent = info.hardware.badge;
+    if (info.hardware.install_hint) {
+      hwEl.title = `Tip: ${info.hardware.install_hint}`;
+    }
+  }
 
   // Load front & back rig silhouettes for alignment canvas
   const loadImg = (url) =>
@@ -826,6 +825,7 @@ async function bakeTextureNow() {
     back_id: state.photos.back.id,
     face_id: state.faceId,
     face_views: state.faceViews,
+    hair_style: $('selHairStyle').value,
     front_align: state.photos.front.align,
     back_align: state.photos.back.align,
     style: collectStyleParams(),
@@ -941,7 +941,23 @@ for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
 }
 
 // AI 3D Hair Shell Controls
-$('chkAutoHair').addEventListener('change', updateHairShellTransform);
+async function refreshHairMesh() {
+  if (!state.photos.front.id && !state.photos.back.id) return;
+  const payload = {
+    front_id: state.photos.front.id,
+    back_id: state.photos.back.id,
+    hair_style: $('selHairStyle').value,
+    front_align: state.photos.front.align,
+    back_align: state.photos.back.align,
+  };
+  const r = await fetch('/api/hair/fit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (r.ok) buildHairShellFromProfile(await r.json());
+}
+$('selHairStyle').addEventListener('change', refreshHairMesh);
 $('rngHairHeight').addEventListener('input', (e) => {
   hairState.heightScale = parseFloat(e.target.value);
   $('valHairHeight').textContent = `${hairState.heightScale.toFixed(2)}×`;

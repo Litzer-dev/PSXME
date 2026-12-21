@@ -22,6 +22,7 @@
       <span class="brand-sub">Front + Back Photo to PSX Rig</span>
     </div>
     <div class="topbar-status">
+      <span id="hwBadge" class="hud-chip" title="Detected hardware accelerator">Detecting GPU...</span>
       <span id="statusText" class="status-text">Loading male_casual.fbx rig...</span>
       <button id="btnBake" class="btn btn-primary" disabled>Bake PSX Texture</button>
     </div>
@@ -227,13 +228,21 @@
       </div>
 
       <div class="group-block">
-        <h3>AI 3D hair mesh</h3>
+        <h3>AI 3D hair style</h3>
         <div class="mono-dim" id="hairStyleBadge">AI Hair: waiting for photos</div>
 
-        <label class="toggle-row">
-          <input type="checkbox" id="chkAutoHair" checked />
-          <span>Enable AI hair shell mesh</span>
-        </label>
+        <div class="control-row">
+          <label for="selHairStyle">Hair mesh style</label>
+          <select id="selHairStyle">
+            <option value="auto" selected>Auto (AI detected)</option>
+            <option value="none">None (Clean base head)</option>
+            <option value="spiky">Short textured / spiky</option>
+            <option value="curly">Curly / fluffy volume</option>
+            <option value="medium">Medium layered</option>
+            <option value="long">Long / shoulder</option>
+            <option value="bun">Bun / topknot</option>
+          </select>
+        </div>
 
         <div class="control-row">
           <label for="rngHairHeight">Hair height <output id="valHairHeight">1.00×</output></label>

@@ -377,7 +377,9 @@ def bake_psx_texture(
             w_face = oval_w * norm_w
             blended[in_face] = blended[in_face] * (1.0 - w_face[:, None]) + matched_rgb * w_face[:, None]
 
-    # 2. Side profile views ('left' turn -> right cheek/ear on -X; 'right' turn -> left cheek/ear on +X)
+    # 2. Side profile views ('left' turn -> right ear/sideburn on -X; 'right' turn -> left ear/sideburn on +X)
+    # Strictly restricted to the rear-cheek/ear zone (z <= 0.025, side_dot > 0.52) and only sampling the ear/sideburn
+    # slice of the side photo so the nose/mouth NEVER smear onto the cheek!
     nx = norm[:, 0]
     ny = norm[:, 1]
     for side_key, target_nx_sign in (("left", -1.0), ("right", 1.0)):
@@ -392,24 +394,23 @@ def bake_psx_texture(
         sh, sw = side_rgb.shape[:2]
         side_dot = nx * target_nx_sign
         in_side = (
-            (pos[:, 1] >= 1.465)
-            & (pos[:, 1] <= 1.695)
-            & (side_dot > 0.32)
+            (pos[:, 1] >= 1.485)
+            & (pos[:, 1] <= 1.685)
+            & (side_dot > 0.52)
             & (pos[:, 2] >= -0.095)
-            & (pos[:, 2] <= 0.095)
+            & (pos[:, 2] <= 0.025)
         )
         if np.any(in_side):
-            # Map Z (-0.095..+0.095) horizontally across side profile crop (ear -> cheek)
-            # For right cheek (-X, user turned left), nose (+Z) is toward image right (u -> 1)
-            # For left cheek (+X, user turned right), nose (+Z) is toward image left (u -> 0)
-            z_norm = (pos[in_side, 2] + 0.095) / 0.190
-            u_s = z_norm if target_nx_sign < 0 else (1.0 - z_norm)
+            # Map rear-to-ear Z (-0.095..+0.025) strictly onto the clean ear/sideburn band (never nose/mouth)
+            z_norm = np.clip((pos[in_side, 2] + 0.095) / 0.120, 0.0, 1.0)
+            u_s = (0.18 + 0.36 * z_norm) if target_nx_sign < 0 else (0.82 - 0.36 * z_norm)
             v_s = 1.0 - (pos[in_side, 1] - 1.465) / 0.230
             c_side = _bilinear_sample(side_rgb, u_s * (sw - 1), v_s * (sh - 1))
             matched_side = _reinhard_lab_match(c_side, blended[in_side])
 
-            w_side = np.clip((side_dot[in_side] - 0.32) / 0.42, 0.0, 1.0)
-            w_side = w_side * w_side * (3.0 - 2.0 * w_side) * 0.85
+            z_fade = np.clip((0.025 - pos[in_side, 2]) / 0.035, 0.0, 1.0)
+            w_side = np.clip((side_dot[in_side] - 0.52) / 0.35, 0.0, 1.0) * z_fade
+            w_side = w_side * w_side * (3.0 - 2.0 * w_side) * 0.78
             blended[in_side] = blended[in_side] * (1.0 - w_side[:, None]) + matched_side * w_side[:, None]
 
     # 3. Chin-up view ('up') -> clean chin underside & upper neck (eliminates under-chin shadow!)

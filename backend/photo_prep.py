@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 from scipy.interpolate import RBFInterpolator
 
 from .fbx_mesh import CANVAS_H, CANVAS_W, world_to_canvas
+from .hardware import HARDWARE
 
 # Supported local rembg models ordered by quality/speed
 CUTOUT_MODELS = {
@@ -27,6 +28,10 @@ _STATIC_POSE_HEAVY = None
 
 # MediaPipe landmark indices used for pose-guided alignment & body warp
 LM_NOSE = 0
+LM_L_EYE = 2
+LM_R_EYE = 5
+LM_MOUTH_L = 9
+LM_MOUTH_R = 10
 LM_L_SHOULDER = 11
 LM_R_SHOULDER = 12
 LM_L_ELBOW = 13
@@ -43,7 +48,11 @@ LM_R_ANKLE = 28
 # Exact anatomical anchor positions of male_casual.fbx in world (X, Y) meters
 # In world space (+Z front, +Y up): anatomical LEFT is +X when facing +Z (viewer's right)
 RIG_WORLD_LANDMARKS = {
-    LM_NOSE: (0.000, 1.575),
+    LM_NOSE: (0.000, 1.568),
+    LM_L_EYE: (0.031, 1.596),
+    LM_R_EYE: (-0.031, 1.596),
+    LM_MOUTH_L: (0.022, 1.528),
+    LM_MOUTH_R: (-0.022, 1.528),
     LM_L_SHOULDER: (0.185, 1.375),
     LM_R_SHOULDER: (-0.185, 1.375),
     LM_L_ELBOW: (0.255, 1.105),
@@ -73,7 +82,7 @@ def _get_rembg_session(model_name: str):
     key = CUTOUT_MODELS.get(model_name, DEFAULT_CUTOUT_MODEL)
     if key not in _REMBG_SESSIONS:
         from rembg import new_session
-        _REMBG_SESSIONS[key] = new_session(key)
+        _REMBG_SESSIONS[key] = new_session(key, providers=HARDWARE.ort_providers)
     return _REMBG_SESSIONS[key]
 
 
@@ -397,8 +406,8 @@ def render_aligned_canvas(
         for idx, (lx, ly, vis) in landmarks.items():
             if vis < 0.40 or idx not in rig_lm:
                 continue
-            # Skip nose on back photo (face isn't visible)
-            if is_back and idx == LM_NOSE:
+            # Skip facial landmarks on back photo (face isn't visible)
+            if is_back and idx in (LM_NOSE, LM_L_EYE, LM_R_EYE, LM_MOUTH_L, LM_MOUTH_R):
                 continue
             px = (w - 1.0 - lx) if align.flip_x else lx
             cx = px * sx + tx

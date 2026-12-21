@@ -1,4 +1,4 @@
-"""Open-source MediaPipe Hair Segmenter + low-poly PSX 3D hair shell mesh generator."""
+"""MediaPipe Hair Segmenter analysis + clean tapered low-poly PSX hairstyle mesh presets."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ HAIR_MODEL_URL = (
 
 _HAIR_SEGMENTER = None
 
-# Base male_casual.fbx skull ellipse reference (in world meters)
 SKULL_CENTER_Y = 1.590
 SKULL_CENTER_Z = -0.008
 SKULL_CROWN_Y = 1.726
@@ -57,7 +56,6 @@ def _canvas_x_to_world(px: float) -> float:
 
 def _segment_hair_on_canvas(canvas_rgba: np.ndarray) -> tuple[np.ndarray, tuple[int, int, int]]:
     """Run MediaPipe Hair Segmenter on a tight head crop of the aligned 768x1536 canvas."""
-    # Crop head region: world Y in [1.30, 1.84], X in [-0.28, +0.28]
     px_l, py_hi = world_to_canvas(np.array([-0.28]), np.array([1.84]))
     px_r, py_lo = world_to_canvas(np.array([0.28]), np.array([1.30]))
     x0 = int(np.clip(round(float(px_l[0])), 0, CANVAS_W - 1))
@@ -67,10 +65,8 @@ def _segment_hair_on_canvas(canvas_rgba: np.ndarray) -> tuple[np.ndarray, tuple[
 
     crop_rgba = canvas_rgba[y0:y1, x0:x1]
     alpha_f = crop_rgba[:, :, 3:4].astype(np.float32) / 255.0
-    # Composite on neutral background for the hair segmenter
     crop_rgb = np.round(crop_rgba[:, :, :3].astype(np.float32) * alpha_f + 160.0 * (1.0 - alpha_f)).astype(np.uint8)
 
-    # Resize to 256x256 (native model input) for fast, crisp segmentation
     ch, cw = crop_rgb.shape[:2]
     small_rgb = cv2.resize(crop_rgb, (256, 256), interpolation=cv2.INTER_AREA)
 
@@ -80,11 +76,9 @@ def _segment_hair_on_canvas(canvas_rgba: np.ndarray) -> tuple[np.ndarray, tuple[
     conf_small = res.confidence_masks[1].numpy_view().copy()
     conf = cv2.resize(conf_small, (cw, ch), interpolation=cv2.INTER_LINEAR)
 
-    # Combine AI hair probability with actual foreground person alpha
     fg_mask = crop_rgba[:, :, 3] > 90
-    hair_crop_mask = (conf > 0.45) & fg_mask
+    hair_crop_mask = (conf > 0.48) & fg_mask
 
-    # Morphological cleanup (remove tiny speckles)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     hair_crop_mask = cv2.morphologyEx(hair_crop_mask.astype(np.uint8), cv2.MORPH_OPEN, k) > 0
     hair_crop_mask = cv2.morphologyEx(hair_crop_mask.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
@@ -92,7 +86,6 @@ def _segment_hair_on_canvas(canvas_rgba: np.ndarray) -> tuple[np.ndarray, tuple[
     full_mask = np.zeros((CANVAS_H, CANVAS_W), dtype=bool)
     full_mask[y0:y1, x0:x1] = hair_crop_mask
 
-    # Extract true median hair RGB color from AI-segmented hair pixels
     if np.count_nonzero(hair_crop_mask) >= 30:
         hair_pixels = crop_rgba[:, :, :3][hair_crop_mask]
         med = np.median(hair_pixels, axis=0)
@@ -103,108 +96,165 @@ def _segment_hair_on_canvas(canvas_rgba: np.ndarray) -> tuple[np.ndarray, tuple[
     return full_mask, hair_color
 
 
-def _build_lowpoly_hair_mesh(
-    y_top: float,
-    y_bot: float,
-    hairline_y: float,
-    ring_rx: list[float],
-    ring_y: list[float],
-    back_drop: float,
-) -> dict:
-    """Build a clean, low-poly PSX hair cap/shell mesh (open over the face so facial features stay 100% untouched)."""
-    # Angular sweep around the head: from right temple (-115 deg) around the back (180 deg) to left temple (+115 deg)
-    # Plus full 360° closed crown above the hairline!
-    n_seg = 12
-    n_rings = len(ring_y)
+def _add_tapered_lock(
+    verts: list[float],
+    uvs: list[float],
+    indices: list[int],
+    p0: np.ndarray,
+    p1: np.ndarray,
+    p2: np.ndarray,
+    w0: float,
+    w1: float,
+    thickness: float = 0.012,
+):
+    """Add a 3D tapered low-poly PSX hair lock (diamond cross-section tapering to a clean tip)."""
+    base_idx = len(verts) // 3
+    # Compute side & outward axes perpendicular to the lock direction
+    d01 = p1 - p0
+    d01_n = d01 / max(float(np.linalg.norm(d01)), 1e-5)
+    out0 = p0 - np.array([0.0, SKULL_CENTER_Y, SKULL_CENTER_Z], dtype=np.float32)
+    out0 /= max(float(np.linalg.norm(out0)), 1e-5)
+    side = np.cross(d01_n, out0)
+    side_len = float(np.linalg.norm(side))
+    if side_len < 1e-4:
+        side = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    else:
+        side /= side_len
+    out = np.cross(side, d01_n)
+    out /= max(float(np.linalg.norm(out)), 1e-5)
+
+    # Ring 0 (root): 4 verts (left, outer, right, inner)
+    r0 = [p0 - side * w0, p0 + out * thickness, p0 + side * w0, p0 - out * (thickness * 0.4)]
+    # Ring 1 (mid): 4 verts
+    r1 = [p1 - side * w1, p1 + out * (thickness * 0.9), p1 + side * w1, p1 - out * (thickness * 0.35)]
+    # Tip: 1 apex vertex
+    pts = r0 + r1 + [p2]
+    uv_pts = [
+        (0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.5, 0.0),
+        (0.1, 0.55), (0.5, 0.55), (0.9, 0.55), (0.5, 0.55),
+        (0.5, 1.0),
+    ]
+    for p, uv in zip(pts, uv_pts):
+        verts.extend([round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)])
+        uvs.extend([uv[0], uv[1]])
+
+    # Connect ring 0 -> ring 1
+    for k in range(4):
+        kn = (k + 1) % 4
+        a, b = base_idx + k, base_idx + kn
+        c, d = base_idx + 4 + k, base_idx + 4 + kn
+        indices.extend([a, b, d, a, d, c])
+    # Connect ring 1 -> tip
+    tip = base_idx + 8
+    for k in range(4):
+        kn = (k + 1) % 4
+        indices.extend([base_idx + 4 + k, base_idx + 4 + kn, tip])
+
+
+def build_hair_preset_mesh(style: str) -> dict | None:
+    """Build a clean, tapered low-poly PSX hairstyle mesh (no flat beanie cutoff, never covers eyes)."""
+    if style == "none":
+        return None
 
     verts: list[float] = []
     uvs: list[float] = []
     indices: list[int] = []
 
-    # Generate rings from bottom to top, plus a single crown apex vertex
-    for ri in range(n_rings):
-        y = ring_y[ri]
-        rx_outer = ring_rx[ri]
-        # Depth (Z radius) scales smoothly with width
-        rz_outer = max(0.088, rx_outer * 1.04)
+    if style == "spiky":
+        # Short textured / spiky PSX locks across the crown & bangs
+        tufts = [
+            # (root_x, root_y, root_z, tip_dx, tip_dy, tip_dz, width)
+            (0.00, 1.71, 0.03, 0.00, 0.042, 0.025, 0.026),
+            (-0.035, 1.70, 0.03, -0.018, 0.038, 0.022, 0.024),
+            (0.035, 1.70, 0.03, 0.018, 0.038, 0.022, 0.024),
+            (0.00, 1.72, -0.01, 0.00, 0.048, -0.005, 0.028),
+            (-0.045, 1.70, -0.01, -0.028, 0.040, -0.005, 0.025),
+            (0.045, 1.70, -0.01, 0.028, 0.040, -0.005, 0.025),
+            (0.00, 1.70, -0.055, 0.00, 0.035, -0.032, 0.026),
+            (-0.04, 1.68, -0.05, -0.024, 0.028, -0.028, 0.024),
+            (0.04, 1.68, -0.05, 0.024, 0.028, -0.028, 0.024),
+            (-0.068, 1.65, 0.01, -0.024, 0.012, 0.008, 0.022),
+            (0.068, 1.65, 0.01, 0.024, 0.012, 0.008, 0.022),
+        ]
+        for rx, ry, rz, dx, dy, dz, w in tufts:
+            p0 = np.array([rx, ry, rz], dtype=np.float32)
+            p2 = p0 + np.array([dx, dy, dz], dtype=np.float32)
+            p1 = p0 + np.array([dx * 0.55, dy * 0.65, dz * 0.55], dtype=np.float32)
+            _add_tapered_lock(verts, uvs, indices, p0, p1, p2, w, w * 0.65, thickness=0.015)
 
-        # How much this ring is above the forehead bangs/hairline (0 = below forehead, 1 = above forehead)
-        above_face = float(np.clip((y - hairline_y) / 0.045, 0.0, 1.0))
+    elif style == "curly":
+        # Soft clustered curly / fluffy crown volume
+        for ring_i, (ry, r_rad, n_puffs, puff_h) in enumerate([
+            (1.665, 0.088, 10, 0.038),
+            (1.705, 0.066, 8, 0.042),
+            (1.730, 0.032, 5, 0.038),
+        ]):
+            for k in range(n_puffs):
+                th = (k / n_puffs) * 2.0 * math.pi + ring_i * 0.35
+                # Keep front bangs subtle so eyes/glasses stay clear
+                if ring_i == 0 and math.cos(th) > 0.55:
+                    continue
+                rx = r_rad * math.sin(th)
+                rz = SKULL_CENTER_Z + r_rad * math.cos(th)
+                p0 = np.array([rx * 0.85, ry - 0.01, rz * 0.85], dtype=np.float32)
+                out = np.array([math.sin(th) * 0.032, puff_h, math.cos(th) * 0.032], dtype=np.float32)
+                p1 = p0 + out * 0.62
+                p2 = p0 + out
+                _add_tapered_lock(verts, uvs, indices, p0, p1, p2, 0.032, 0.026, thickness=0.020)
 
-        for si in range(n_seg):
-            # Angle 0 = +Z (front center), +pi/2 = +X (left), pi = -Z (back), -pi/2 = -X (right)
-            theta = (si / n_seg) * 2.0 * math.pi
-            sin_t = math.sin(theta)
-            cos_t = math.cos(theta)
+    elif style in ("medium", "long"):
+        # Tapered layered PSX hair locks draping cleanly around sides & back (open over face)
+        drop = 0.14 if style == "medium" else 0.27
+        n_locks = 11
+        for k in range(n_locks):
+            # Sweep from right temple (-105 deg) around back (180 deg) to left temple (+105 deg)
+            t = k / (n_locks - 1)
+            th = math.radians(-105.0 + 210.0 * t) + math.pi  # centered on back (pi)
+            sx, sz = math.sin(th), math.cos(th)
+            root_r = 0.072
+            p0 = np.array([sx * root_r, 1.715, SKULL_CENTER_Z + sz * root_r], dtype=np.float32)
+            mid_r = 0.098 if style == "medium" else 0.106
+            p1 = np.array([sx * mid_r, 1.62 - drop * 0.35, SKULL_CENTER_Z + sz * mid_r], dtype=np.float32)
+            tip_r = 0.104 if style == "medium" else 0.118
+            # Slight length variation per lock for natural PSX silhouette
+            jitter = (0.018 if k % 2 == 0 else -0.012)
+            p2 = np.array([sx * tip_r, 1.56 - drop + jitter, SKULL_CENTER_Z + sz * tip_r], dtype=np.float32)
+            _add_tapered_lock(verts, uvs, indices, p0, p1, p2, 0.034, 0.028, thickness=0.016)
 
-            # Face opening: on front-facing vertices below hairline_y, tuck cleanly inward inside skull
-            # so hair shell NEVER clips over eyes, glasses, nose, or mouth!
-            front_fac = max(0.0, cos_t)  # 1 at front center, 0 at sides/back
-            tuck = (1.0 - above_face) * (front_fac ** 1.4)
+        # Crown cap locks so top of head blends smoothly into the side/back locks
+        for k in range(6):
+            th = (k / 6) * 2.0 * math.pi
+            p0 = np.array([0.0, 1.732, SKULL_CENTER_Z], dtype=np.float32)
+            p1 = np.array([math.sin(th) * 0.048, 1.725, SKULL_CENTER_Z + math.cos(th) * 0.048], dtype=np.float32)
+            p2 = np.array([math.sin(th) * 0.088, 1.685, SKULL_CENTER_Z + math.cos(th) * 0.088], dtype=np.float32)
+            _add_tapered_lock(verts, uvs, indices, p0, p1, p2, 0.028, 0.026, thickness=0.014)
 
-            rx = rx_outer * (1.0 - 0.34 * tuck)
-            rz = rz_outer * (1.0 - 0.42 * tuck)
+    elif style == "bun":
+        # Clean low-poly PSX bun / topknot at back-crown
+        center = np.array([0.0, 1.69, -0.105], dtype=np.float32)
+        for k in range(6):
+            th = (k / 6) * 2.0 * math.pi
+            p0 = center + np.array([math.sin(th) * 0.015, math.cos(th) * 0.015, 0.025], dtype=np.float32)
+            p1 = center + np.array([math.sin(th) * 0.038, math.cos(th) * 0.038, -0.015], dtype=np.float32)
+            p2 = center + np.array([math.sin(th) * 0.012, math.cos(th) * 0.012, -0.045], dtype=np.float32)
+            _add_tapered_lock(verts, uvs, indices, p0, p1, p2, 0.024, 0.022, thickness=0.016)
+    else:
+        return None
 
-            # Back hair drops slightly lower than front hairline for long hair
-            y_drop = 0.0
-            if ri <= 2 and cos_t < 0.0 and back_drop > 0.01:
-                y_drop = -back_drop * (-cos_t) * (1.0 - ri / 3.0)
-
-            vx = rx * sin_t
-            vz = SKULL_CENTER_Z + rz * cos_t
-            vy = y + y_drop
-
-            verts.extend([round(vx, 5), round(vy, 5), round(vz, 5)])
-            uvs.extend([round(si / n_seg, 4), round(ri / max(1, n_rings), 4)])
-
-    # Crown apex vertex
-    apex_idx = n_rings * n_seg
-    verts.extend([0.0, round(y_top + 0.006, 5), round(SKULL_CENTER_Z - 0.005, 5)])
-    uvs.extend([0.5, 1.0])
-
-    # Build quad strips between rings, skipping front-center face-opening triangles below hairline
-    for ri in range(n_rings - 1):
-        y_mid = 0.5 * (ring_y[ri] + ring_y[ri + 1])
-        is_face_zone = y_mid < (hairline_y + 0.015)
-        for si in range(n_seg):
-            si_next = (si + 1) % n_seg
-            theta_mid = ((si + 0.5) / n_seg) * 2.0 * math.pi
-            # Leave clean open window over the face below the hairline!
-            if is_face_zone and math.cos(theta_mid) > 0.38:
-                continue
-
-            a = ri * n_seg + si
-            b = ri * n_seg + si_next
-            c = (ri + 1) * n_seg + si
-            d = (ri + 1) * n_seg + si_next
-            indices.extend([a, b, d, a, d, c])
-
-    # Cap the crown with a clean low-poly triangle fan
-    top_ring_start = (n_rings - 1) * n_seg
-    for si in range(n_seg):
-        si_next = (si + 1) % n_seg
-        indices.extend([top_ring_start + si, top_ring_start + si_next, apex_idx])
-
-    return {
-        "positions": verts,
-        "uvs": uvs,
-        "indices": indices,
-    }
+    return {"positions": verts, "uvs": uvs, "indices": indices}
 
 
 def estimate_hair_profile(
     front_canvas_rgba: np.ndarray | None,
     back_canvas_rgba: np.ndarray | None,
+    requested_style: str = "auto",
 ) -> dict:
-    """Use MediaPipe Hair Segmenter to isolate real hair pixels and build an accurate low-poly PSX hair mesh."""
+    """Use MediaPipe Hair Segmenter to classify real hair & color, and build clean tapered PSX hair mesh."""
     empty = {
         "detected": False,
-        "needs_mesh": False,
-        "style_label": "Default head",
+        "recommended_style": "none",
+        "style_label": "Base head (clean)",
         "hair_color": [48, 36, 28],
-        "crown_dy": 0.0,
-        "width_scale": 1.0,
-        "back_length": 0.0,
         "mesh": None,
     }
     if front_canvas_rgba is None and back_canvas_rgba is None:
@@ -218,107 +268,53 @@ def estimate_hair_profile(
         if np.count_nonzero(hair_f) < 100 and np.count_nonzero(hair_b) >= 100:
             hair_color = back_color
 
-    px_count_f = int(np.count_nonzero(hair_f))
-    px_count_b = int(np.count_nonzero(hair_b)) if hair_b is not None else 0
+    px_f = int(np.count_nonzero(hair_f))
+    px_b = int(np.count_nonzero(hair_b)) if hair_b is not None else 0
 
-    if px_count_f < 150 and px_count_b < 150:
-        return {**empty, "detected": True, "style_label": "Very short / buzz"}
+    recommended = "none"
+    style_label = "Short / Base head"
 
-    # Analyze vertical & horizontal extent of ONLY the AI-segmented hair pixels
-    ys_f, xs_f = np.where(hair_f) if px_count_f >= 150 else np.where(hair_b)
-    y_top = _canvas_y_to_world(float(np.percentile(ys_f, 1.0)))
-    y_bot_front = _canvas_y_to_world(float(np.percentile(ys_f, 97.0)))
+    if px_f >= 150 or px_b >= 150:
+        ys_f, xs_f = np.where(hair_f) if px_f >= 150 else np.where(hair_b)
+        y_top = _canvas_y_to_world(float(np.percentile(ys_f, 1.0)))
+        y_bot_back = _canvas_y_to_world(float(np.percentile(ys_f, 97.0)))
+        if hair_b is not None and px_b >= 150:
+            ys_b, _ = np.where(hair_b)
+            y_bot_back = _canvas_y_to_world(float(np.percentile(ys_b, 97.0)))
 
-    # Estimate forehead hairline Y (bottom of hair in the center X strip [-0.04, +0.04])
-    px_cl, _ = world_to_canvas(np.array([-0.04]), np.array([1.65]))
-    px_cr, _ = world_to_canvas(np.array([0.04]), np.array([1.65]))
-    c_strip = hair_f[:, int(px_cl[0]) : int(px_cr[0])]
-    if np.any(c_strip):
-        c_ys = np.where(c_strip)[0]
-        hairline_y = float(np.clip(_canvas_y_to_world(float(np.percentile(c_ys, 94.0))), 1.615, 1.695))
-    else:
-        hairline_y = 1.645
+        w_l = abs(_canvas_x_to_world(float(np.percentile(xs_f, 2.0))))
+        w_r = abs(_canvas_x_to_world(float(np.percentile(xs_f, 98.0))))
+        half_w = 0.5 * (w_l + w_r)
 
-    # Back hair drop length (how far down actual AI-segmented hair extends on the back photo)
-    y_bot_back = y_bot_front
-    if hair_b is not None and px_count_b >= 150:
-        ys_b, _ = np.where(hair_b)
-        y_bot_back = _canvas_y_to_world(float(np.percentile(ys_b, 97.0)))
+        crown_excess = y_top - SKULL_CROWN_Y
+        width_excess = half_w - SKULL_HALF_W
+        back_drop = max(0.0, 1.48 - y_bot_back)
 
-    # Clamp sensible world bounds
-    y_top = float(np.clip(y_top, 1.69, 1.83))
-    y_bot = float(np.clip(min(y_bot_front, 1.56), 1.38, 1.56))
-    back_drop = float(np.clip(1.48 - y_bot_back, 0.0, 0.22))
-
-    # Measure real hair width across 6 smooth rings from y_bot to y_top
-    n_rings = 6
-    ring_y = np.linspace(y_bot, y_top - 0.008, n_rings).tolist()
-    ring_rx = []
-    max_excess_w = 0.0
-
-    for ry in ring_y:
-        _, py = world_to_canvas(np.array([0.0]), np.array([ry]))
-        iy = int(np.clip(round(float(py[0])), 0, CANVAS_H - 1))
-        # Check band ±3px for stability
-        band = hair_f[max(0, iy - 3) : min(CANVAS_H, iy + 4), :]
-        if hair_b is not None:
-            band_b = hair_b[max(0, iy - 3) : min(CANVAS_H, iy + 4), :]
-            band = band | band_b
-
-        # Base skull radius at height ry (ellipsoid)
-        t_skull = np.clip((ry - SKULL_CENTER_Y) / (SKULL_CROWN_Y - SKULL_CENTER_Y), -1.0, 1.0)
-        base_r = SKULL_HALF_W * math.sqrt(max(0.12, 1.0 - 0.85 * t_skull * t_skull))
-
-        if np.any(band):
-            b_xs = np.where(band)[1]
-            w_l = abs(_canvas_x_to_world(float(np.percentile(b_xs, 2.0))))
-            w_r = abs(_canvas_x_to_world(float(np.percentile(b_xs, 98.0))))
-            hw = 0.5 * (w_l + w_r)
-            hw = float(np.clip(hw, base_r + 0.004, 0.165))
-            max_excess_w = max(max_excess_w, hw - base_r)
+        # Only recommend extra 3D hair geometry when hair genuinely extends well past a short haircut
+        if back_drop >= 0.11:
+            recommended = "long"
+            style_label = "Long hair"
+        elif back_drop >= 0.055:
+            recommended = "medium"
+            style_label = "Medium layered"
+        elif crown_excess >= 0.042 or width_excess >= 0.042:
+            recommended = "curly"
+            style_label = "Curly / fluffy volume"
+        elif crown_excess >= 0.024:
+            recommended = "spiky"
+            style_label = "Short textured / spiky"
         else:
-            hw = base_r + 0.004
-        ring_rx.append(round(hw, 4))
+            recommended = "none"
+            style_label = "Short / Base head"
 
-    # Smooth ring widths vertically so the PSX hair silhouette is clean, never jagged
-    if len(ring_rx) >= 3:
-        smoothed = ring_rx[:]
-        for i in range(1, len(ring_rx) - 1):
-            smoothed[i] = round(0.25 * ring_rx[i - 1] + 0.50 * ring_rx[i] + 0.25 * ring_rx[i + 1], 4)
-        ring_rx = smoothed
-
-    crown_excess = max(0.0, y_top - SKULL_CROWN_Y)
-    width_scale = float(np.clip((SKULL_HALF_W + max_excess_w) / SKULL_HALF_W, 1.0, 1.55))
-    back_length = float(np.clip(back_drop / 0.18, 0.0, 1.0))
-
-    # Only spawn the 3D hair shell when the user's real hair actually adds volume/height/length beyond the base head
-    needs_mesh = (crown_excess >= 0.014) or (max_excess_w >= 0.016) or (back_drop >= 0.03)
-
-    if back_drop >= 0.08:
-        style_label = "Long hair"
-    elif crown_excess >= 0.035 or max_excess_w >= 0.035:
-        style_label = "Full / curly volume"
-    elif needs_mesh:
-        style_label = "Medium hair"
-    else:
-        style_label = "Short / close-cropped"
-
-    mesh = _build_lowpoly_hair_mesh(
-        y_top=y_top,
-        y_bot=y_bot,
-        hairline_y=hairline_y,
-        ring_rx=ring_rx,
-        ring_y=[round(y, 4) for y in ring_y],
-        back_drop=back_drop,
-    )
+    chosen_style = recommended if requested_style == "auto" else requested_style
+    mesh = build_hair_preset_mesh(chosen_style)
 
     return {
         "detected": True,
-        "needs_mesh": needs_mesh,
+        "recommended_style": recommended,
+        "active_style": chosen_style,
         "style_label": style_label,
         "hair_color": list(hair_color),
-        "crown_dy": round(crown_excess, 4),
-        "width_scale": round(width_scale, 3),
-        "back_length": round(back_length, 3),
         "mesh": mesh,
     }

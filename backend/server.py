@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from .fbx_mesh import load_rig_mesh
 from .hair_sculpt import estimate_hair_profile
+from .hardware import HARDWARE
 from .photo_prep import (
     DEFAULT_CUTOUT_MODEL,
     AlignParams,
@@ -92,6 +93,7 @@ class BakeRequest(BaseModel):
     back_id: Optional[str] = None
     face_id: Optional[str] = None
     face_views: dict[str, str] = {}
+    hair_style: str = "auto"
     front_align: AlignModel = AlignModel()
     back_align: AlignModel = AlignModel()
     style: StyleModel = StyleModel()
@@ -102,6 +104,11 @@ class GifExportRequest(BaseModel):
     fps: int = 12
 
 
+@app.get("/api/system/hardware")
+def get_hardware_info():
+    return HARDWARE.to_dict()
+
+
 @app.get("/api/rig/info")
 def get_rig_info():
     return {
@@ -109,6 +116,7 @@ def get_rig_info():
         "vertices": int(len(RIG.vertices)),
         "triangles": int(len(RIG.triangles)),
         "bounds": RIG.rig_bounds,
+        "hardware": HARDWARE.to_dict(),
         "fbx_url": "/assets/male_casual.fbx",
         "default_texture_url": "/assets/man_tex.png",
         "silhouette_front_url": "/api/rig/silhouette/front",
@@ -361,7 +369,7 @@ def fit_hair_mesh(req: BakeRequest):
             is_back=True,
         )
 
-    return estimate_hair_profile(front_canvas, back_canvas)
+    return estimate_hair_profile(front_canvas, back_canvas, requested_style=req.hair_style)
 
 
 @app.post("/api/camera/analyze")
