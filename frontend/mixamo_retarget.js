@@ -31,10 +31,16 @@ const BONE_MAP = [
   ['mixamorigleftarm', 'upper_arm_left'],
   ['mixamorigleftforearm', 'forearm_left'],
   ['mixamoriglefthand', 'hand_left'],
+  ['mixamoriglefthandthumb1', 'thumb.01.L'],
+  ['mixamoriglefthandthumb2', 'thumb.02.L'],
+  ['mixamoriglefthandmiddle1', 'f_middle.01.L'],
   ['mixamorigrightshoulder', 'shoulder_right'],
   ['mixamorigrightarm', 'upper_arm_right'],
   ['mixamorigrightforearm', 'forearm_right'],
   ['mixamorigrighthand', 'hand_right'],
+  ['mixamorigrighthandthumb1', 'thumb.01.R'],
+  ['mixamorigrighthandthumb2', 'thumb.02.R'],
+  ['mixamorigrighthandmiddle1', 'f_middle.01.R'],
   ['mixamorigleftupleg', 'thigh_left'],
   ['mixamorigleftleg', 'shin.L'],
   ['mixamorigleftfoot', 'foot_left'],
@@ -198,7 +204,7 @@ export class MixamoRetargeter {
 
   _computeArmTPoseCorrections(dstBones) {
     const fixes = {};
-    const alignLimbToAxis = (upperName, lowerName, handName, targetAxis) => {
+    const alignLimbToAxis = (upperName, lowerName, chainNames, targetAxis) => {
       const upper = dstBones[upperName];
       const lower = dstBones[lowerName];
       if (!upper || !lower) return;
@@ -209,13 +215,23 @@ export class MixamoRetargeter {
       const curDir = p1.sub(p0).normalize();
       if (curDir.lengthSq() < 0.01) return;
       const qFix = new THREE.Quaternion().setFromUnitVectors(curDir, targetAxis);
-      fixes[upperName] = qFix;
-      fixes[lowerName] = qFix.clone();
-      if (handName) fixes[handName] = qFix.clone();
+      for (const name of chainNames) {
+        fixes[name] = qFix.clone();
+      }
     };
     // Mixamo T-pose: LeftArm points +X (character's left), RightArm points -X (character's right)
-    alignLimbToAxis('upperarmleft', 'forearmleft', 'handleft', new THREE.Vector3(1, 0, 0));
-    alignLimbToAxis('upperarmright', 'forearmright', 'handright', new THREE.Vector3(-1, 0, 0));
+    alignLimbToAxis(
+      'upperarmleft',
+      'forearmleft',
+      ['upperarmleft', 'forearmleft', 'handleft', 'thumb01l', 'thumb02l', 'fmiddle01l'],
+      new THREE.Vector3(1, 0, 0)
+    );
+    alignLimbToAxis(
+      'upperarmright',
+      'forearmright',
+      ['upperarmright', 'forearmright', 'handright', 'thumb01r', 'thumb02r', 'fmiddle01r'],
+      new THREE.Vector3(-1, 0, 0)
+    );
     return fixes;
   }
 

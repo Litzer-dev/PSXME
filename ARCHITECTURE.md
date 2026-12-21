@@ -146,7 +146,7 @@ PSXME/
 - Selectable internal render resolution (`180p` / `240p` / `360p` / `HD`) upscaled with CSS `image-rendering: pixelated` + toggleable CRT scanlines.
 - **Mixamo Locomotion Retargeting & Playable WASD Mode** (`frontend/mixamo_retarget.js`, `frontend/app.js`):
   - Loads all 10 Mixamo Locomotion Pack clips from `assets/animations/*.fbx` (`idle`, `walk`, `run`, `strafe_left`, `strafe_right`, `strafe_left_run`, `strafe_right_run`, `jump`, `turn_left`, `turn_right`) onto an invisible Mixamo driver skeleton with horizontal root-motion stripped (`makeClipInPlace`).
-  - Performs **live world-space rotation delta retargeting** (`worldDelta = srcWorldCur * inv(srcWorldRest)`) onto `male_casual.fbx`'s 19 mapped bones with automatic **A-pose → T-pose arm calibration** and scaled vertical pelvis bounce/jump transfer.
+  - Performs **live world-space rotation delta retargeting** (`worldDelta = srcWorldCur * inv(srcWorldRest)`) onto all **25/25 mapped bones** of `male_casual.fbx` (including fingers & thumbs) with automatic **A-pose → T-pose arm/hand calibration** and scaled vertical pelvis bounce/jump transfer.
   - Supports 1-click animation preview (`Idle`, `Walk`, `Run`, `Strafe L`, `Strafe R`, `Jump`, `Turntable`, `A-Pose`) AND **Play WASD** third-person playable mode (`WASD` / Arrows move relative to camera, `Shift` sprint, `Space` parabolic jump, mouse drag orbit, `Esc` exit).
 - **Exports**:
   - `man_tex.png` (baked 256×256 PSX texture)
@@ -209,4 +209,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `99f2152` — Added `ARCHITECTURE.md` as the single source of truth for PSXME.
 - `2a73db4` — Integrated Mixamo Locomotion Pack (`assets/animations/*.fbx`) with real-time world-space delta retargeting (`mixamo_retarget.js`), animation preview buttons, and live third-person **Play WASD** controller.
 - `0b624d1` — Included `hand_left`/`hand_right` in A-pose → T-pose rest calibration so wrists align naturally with forearms during Mixamo playback.
-- Latest — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.
+- `163bc87` — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.
+- Latest — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
