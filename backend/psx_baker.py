@@ -1,4 +1,4 @@
-"""3D-to-UV photo baking and authentic PSX-era texture stylization."""
+"""3D-to-UV photo baking, limb-edge cleanup, shadow recovery, face detail boost, and PSX stylization."""
 
 from __future__ import annotations
 
@@ -33,49 +33,103 @@ class PSXStyleParams:
     color_bits: int = 5           # 5 = authentic PS1 RGB555 (32 levels/channel)
     dither_strength: float = 1.0  # 0.0..1.5 Bayer 4x4 ordered dithering
     palette_colors: int = 0       # 0 = off (RGB555), or 16/32/64/128/256 CLUT
-    contrast: float = 1.12        # Slight retro contrast punch
+    contrast: float = 1.10        # Slight retro contrast punch
     saturation: float = 1.08      # Slight retro color pop
-    sharpen: float = 0.65         # Keep facial details crisp before downscale
+    sharpen: float = 0.70         # Keep facial details crisp before downscale
     seam_blend: float = 0.25      # Front/back blend zone width on surface normal Z
+    shadow_lift: float = 0.38     # Lift dark room shadows on legs / under-chin (0..1)
+    edge_inset: int = 6           # Erode silhouette N px before extrapolating limbs (eliminates dark strips)
+    face_boost: float = 0.65      # Preserve higher clarity & crispness on the face UV island (0..1)
+    denoise: float = 0.40         # Clean webcam grain on body skin while keeping edges sharp (0..1)
 
 
-def _voronoi_fill_foreground(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Fill transparent background pixels with the nearest opaque foreground pixel color.
+def _lift_shadows_and_denoise(rgb: np.ndarray, shadow_lift: float, denoise: float) -> np.ndarray:
+    """Even out harsh overhead room shadows (legs/under-chin) and reduce webcam sensor grain."""
+    out = rgb.copy()
 
-    This guarantees that if a person's arms or head slightly miss the 3D rig silhouette,
-    projection pulls clean skin/clothing color instead of black or room background.
-    """
-    rgb = rgba[:, :, :3].copy()
+    # 1. Edge-preserving bilateral denoise to clean blotchy webcam noise on chest & legs
+    if denoise > 0.02:
+        d = 5 if denoise < 0.6 else 7
+        sigma = 18.0 + 42.0 * float(np.clip(denoise, 0.0, 1.0))
+        out = cv2.bilateralFilter(out, d, sigma, sigma * 0.6)
+
+    # 2. Gentle shadow recovery in LAB luminance (brightens dark legs/chin without washing out highlights)
+    if shadow_lift > 0.02:
+        strength = float(np.clip(shadow_lift, 0.0, 1.0))
+        lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB).astype(np.float32)
+        L = lab[:, :, 0] / 255.0
+
+        # Smooth gamma/curve lift targeting shadows (low L) while keeping highlights anchored
+        # Also apply subtle local illumination equalization so lower legs match upper torso exposure
+        blur_L = cv2.GaussianBlur(L, (0, 0), 35.0)
+        local_gain = np.clip(0.52 / np.maximum(blur_L, 0.16), 0.88, 1.55)
+        L_even = np.clip(L * (1.0 + (local_gain - 1.0) * strength * 0.55), 0.0, 1.0)
+
+        # Classic shadow lift curve: lifts darks, preserves midtones & highlights
+        shadow_weight = (1.0 - L_even) ** 2.2
+        L_lifted = np.clip(L_even + shadow_weight * (0.28 * strength), 0.0, 1.0)
+
+        lab[:, :, 0] = L_lifted * 255.0
+        out = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+    return out
+
+
+def _voronoi_fill_foreground(
+    rgba: np.ndarray,
+    edge_inset: int = 6,
+    shadow_lift: float = 0.38,
+    denoise: float = 0.40,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Erode silhouette edges before Voronoi fill so extrapolated leg/arm sides pull clean interior skin/cloth."""
+    rgb = _lift_shadows_and_denoise(rgba[:, :, :3], shadow_lift=shadow_lift, denoise=denoise)
     alpha = rgba[:, :, 3]
-    fg_mask = alpha > 80
+    raw_fg = alpha > 90
 
-    if not np.any(fg_mask):
+    if not np.any(raw_fg):
         return rgb, np.ones((rgba.shape[0], rgba.shape[1]), dtype=np.float32)
 
-    if np.all(fg_mask):
+    if np.all(raw_fg):
         return rgb, np.ones((rgba.shape[0], rgba.shape[1]), dtype=np.float32)
 
-    # Distance transform with labels returns nearest foreground pixel index for every pixel
-    inv_mask = (~fg_mask).astype(np.uint8)
+    # Erode silhouette inward by edge_inset pixels so dark silhouette fringe/shadow pixels are NEVER extrapolated
+    # onto wider parts of the rig (like outer shins, ankles, or shoulders).
+    inset = max(0, int(edge_inset))
+    if inset > 0:
+        k_size = inset * 2 + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
+        eroded_fg = cv2.erode(raw_fg.astype(np.uint8), kernel) > 0
+        # Keep eroded mask only if it preserves enough body area (guard against thin wrists/fingers)
+        # Union eroded interior with a milder 2px erosion on thin extremities
+        thin_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mild_fg = cv2.erode(raw_fg.astype(np.uint8), thin_kernel) > 0
+        # Use eroded_fg where available; fallback to mild_fg if erosion wiped out a region
+        core_fg = eroded_fg if np.count_nonzero(eroded_fg) > (np.count_nonzero(raw_fg) * 0.45) else mild_fg
+    else:
+        core_fg = raw_fg
+
+    if not np.any(core_fg):
+        core_fg = raw_fg
+
+    # Distance transform from clean interior core -> nearest interior pixel for every outer/background pixel
+    inv_core = (~core_fg).astype(np.uint8)
     dist, labels = cv2.distanceTransformWithLabels(
-        inv_mask, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+        inv_core, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
     )
 
-    # Map each label (1-based) to its foreground (y, x) coordinate
-    fg_ys, fg_xs = np.where(fg_mask)
+    fg_ys, fg_xs = np.where(core_fg)
     filled = rgb.copy()
-    bg_ys, bg_xs = np.where(~fg_mask)
-    nearest_idx = labels[bg_ys, bg_xs] - 1
-    nearest_idx = np.clip(nearest_idx, 0, len(fg_ys) - 1)
+    bg_ys, bg_xs = np.where(~core_fg)
+    nearest_idx = np.clip(labels[bg_ys, bg_xs] - 1, 0, len(fg_ys) - 1)
     filled[bg_ys, bg_xs] = rgb[fg_ys[nearest_idx], fg_xs[nearest_idx]]
 
-    # Softly blur only the extrapolated region so stretched edges look smooth, not streaky
-    blurred = cv2.GaussianBlur(filled, (9, 9), 3.0)
-    blend = np.clip(dist / 12.0, 0.0, 1.0)[:, :, None]
+    # Smoothly soften the extrapolated zone so wide leg/arm wrap-around looks natural
+    blurred = cv2.GaussianBlur(filled, (15, 15), 5.0)
+    blend = np.clip(dist / 22.0, 0.0, 1.0)[:, :, None]
     filled = np.round(filled * (1.0 - blend) + blurred * blend).astype(np.uint8)
 
-    # Confidence map: 1 inside foreground, decaying outside
-    conf = np.exp(-dist / 18.0).astype(np.float32)
+    # Confidence map based on distance from the clean interior core
+    conf = np.exp(-dist / 36.0).astype(np.float32)
     return filled, conf
 
 
@@ -106,7 +160,7 @@ def _bilinear_sample(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarra
     return top * (1.0 - wy) + bot * wy
 
 
-def _dilate_uv_islands(rgb: np.ndarray, mask: np.ndarray, iterations: int = 8) -> np.ndarray:
+def _dilate_uv_islands(rgb: np.ndarray, mask: np.ndarray, iterations: int = 10) -> np.ndarray:
     """Bleed UV island colors outward into unused UV background pixels to prevent dark seams."""
     out = rgb.copy()
     cur_mask = mask.copy()
@@ -115,7 +169,6 @@ def _dilate_uv_islands(rgb: np.ndarray, mask: np.ndarray, iterations: int = 8) -
         ring = dilated & (~cur_mask)
         if not np.any(ring):
             break
-        # Average valid neighbors
         masked_rgb = out.astype(np.float32) * cur_mask[:, :, None]
         sum_rgb = cv2.boxFilter(masked_rgb, -1, (3, 3), normalize=False)
         cnt = cv2.boxFilter(cur_mask.astype(np.float32), -1, (3, 3), normalize=False)
@@ -125,47 +178,22 @@ def _dilate_uv_islands(rgb: np.ndarray, mask: np.ndarray, iterations: int = 8) -
     return out
 
 
-def _apply_psx_style(rgb: np.ndarray, style: PSXStyleParams) -> np.ndarray:
-    """Apply authentic PlayStation 1 era texture processing: sharpen, tone, downscale, Bayer RGB555 dither."""
-    img = rgb.astype(np.float32)
-
-    # 1. Pre-downscale sharpening so facial features survive 128x128 or 64x64
-    if style.sharpen > 0.01:
-        blurred = cv2.GaussianBlur(img, (0, 0), 1.0)
-        img = img + style.sharpen * (img - blurred)
-
-    # 2. Contrast & Saturation
-    if abs(style.contrast - 1.0) > 0.01:
-        img = (img - 127.5) * style.contrast + 127.5
-    if abs(style.saturation - 1.0) > 0.01:
-        luma = (0.299 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.114 * img[:, :, 2])[:, :, None]
-        img = luma + (img - luma) * style.saturation
-
-    img = np.clip(img, 0, 255).astype(np.uint8)
-
-    # 3. Downscale to authentic PSX texture resolution (64 / 128 / 256)
-    res = int(np.clip(style.tex_res, 32, UV_SIZE))
-    if res < UV_SIZE:
-        small = cv2.resize(img, (res, res), interpolation=cv2.INTER_AREA)
-    else:
-        small = img.copy()
-
-    # 4. Bayer 4x4 ordered dithering + N-bit color depth quantization (default 5-bit = PS1 RGB555)
+def _quantize_psx_rgb(img_u8: np.ndarray, style: PSXStyleParams) -> np.ndarray:
+    """Apply Bayer 4x4 ordered dithering + RGB555 quantization + optional CLUT palette."""
     bits = int(np.clip(style.color_bits, 2, 8))
     levels = (1 << bits) - 1
     step = 255.0 / levels
 
-    h, w = small.shape[:2]
+    h, w = img_u8.shape[:2]
     bayer_tiled = np.tile(BAYER_4X4, ((h + 3) // 4, (w + 3) // 4))[:h, :w, None]
 
-    f_img = small.astype(np.float32)
+    f_img = img_u8.astype(np.float32)
     if style.dither_strength > 0.001 and bits < 8:
         f_img = f_img + bayer_tiled * step * style.dither_strength
 
     quant = np.round(np.clip(f_img, 0.0, 255.0) / step) * step
     quant_u8 = np.clip(np.round(quant), 0, 255).astype(np.uint8)
 
-    # 5. Optional PS1 CLUT palette quantization (16 / 32 / 64 / 128 / 256 colors)
     if style.palette_colors and style.palette_colors >= 4:
         pil_q = Image.fromarray(quant_u8, mode="RGB").quantize(
             colors=int(np.clip(style.palette_colors, 4, 256)),
@@ -174,13 +202,62 @@ def _apply_psx_style(rgb: np.ndarray, style: PSXStyleParams) -> np.ndarray:
         )
         quant_u8 = np.asarray(pil_q.convert("RGB"), dtype=np.uint8)
 
-    # 6. Upscale back to 256x256 with NEAREST so texels stay razor-sharp for male_casual.fbx
-    if res < UV_SIZE:
-        out = cv2.resize(quant_u8, (UV_SIZE, UV_SIZE), interpolation=cv2.INTER_NEAREST)
-    else:
-        out = quant_u8
+    return quant_u8
 
-    return out
+
+def _apply_psx_style(rgb: np.ndarray, face_mask: np.ndarray, style: PSXStyleParams) -> np.ndarray:
+    """Apply authentic PSX texture processing with face-priority sharpness & detail preservation."""
+    img = rgb.astype(np.float32)
+
+    # 1. Pre-downscale sharpening (extra local crispness on face features: eyes, glasses, mouth)
+    if style.sharpen > 0.01 or style.face_boost > 0.01:
+        blurred = cv2.GaussianBlur(img, (0, 0), 1.0)
+        detail = img - blurred
+        sharp_map = np.full((UV_SIZE, UV_SIZE, 1), style.sharpen, dtype=np.float32)
+        if style.face_boost > 0.01:
+            face_soft = cv2.GaussianBlur(face_mask.astype(np.float32), (7, 7), 2.0)[:, :, None]
+            sharp_map = sharp_map + face_soft * (style.face_boost * 0.95)
+        img = img + sharp_map * detail
+
+    # 2. Contrast & Saturation
+    if abs(style.contrast - 1.0) > 0.01:
+        img = (img - 127.5) * style.contrast + 127.5
+    if abs(style.saturation - 1.0) > 0.01:
+        luma = (0.299 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.114 * img[:, :, 2])[:, :, None]
+        img = luma + (img - luma) * style.saturation
+
+    img_u8 = np.clip(img, 0, 255).astype(np.uint8)
+
+    # 3. Downscale body to target PSX resolution (64 / 128 / 256) and quantize
+    res = int(np.clip(style.tex_res, 32, UV_SIZE))
+    if res < UV_SIZE:
+        small = cv2.resize(img_u8, (res, res), interpolation=cv2.INTER_AREA)
+        body_q = cv2.resize(_quantize_psx_rgb(small, style), (UV_SIZE, UV_SIZE), interpolation=cv2.INTER_NEAREST)
+    else:
+        body_q = _quantize_psx_rgb(img_u8, style)
+
+    # 4. Face-priority detail preservation: when face_boost > 0 and tex_res < 256, keep the face UV island
+    #    at 1 tier higher PSX resolution (still RGB555 Bayer-dithered!) so eyes/glasses/mouth stay readable!
+    if style.face_boost > 0.05 and res < UV_SIZE and np.any(face_mask):
+        face_res = min(UV_SIZE, res * 2)
+        if face_res < UV_SIZE:
+            f_small = cv2.resize(img_u8, (face_res, face_res), interpolation=cv2.INTER_AREA)
+            face_q = cv2.resize(_quantize_psx_rgb(f_small, style), (UV_SIZE, UV_SIZE), interpolation=cv2.INTER_NEAREST)
+        else:
+            face_q = _quantize_psx_rgb(img_u8, style)
+
+        # Blend face detail cleanly over the face UV island
+        f_mask = cv2.dilate(face_mask.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        alpha = float(np.clip(style.face_boost, 0.0, 1.0))
+        if alpha >= 0.9:
+            body_q[f_mask] = face_q[f_mask]
+        else:
+            body_q[f_mask] = np.round(
+                body_q[f_mask].astype(np.float32) * (1.0 - alpha)
+                + face_q[f_mask].astype(np.float32) * alpha
+            ).astype(np.uint8)
+
+    return body_q
 
 
 def bake_psx_texture(
@@ -188,19 +265,29 @@ def bake_psx_texture(
     front_canvas_rgba: np.ndarray | None,
     back_canvas_rgba: np.ndarray | None,
     style: PSXStyleParams,
+    face_closeup_rgba: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Bake aligned front & back photos onto the rig's 256x256 UV map with PSX styling."""
+    """Bake aligned front & back photos (plus optional close-up face) onto the rig's 256x256 UV map."""
     if front_canvas_rgba is None and back_canvas_rgba is None:
         raise ValueError("At least one photo (front or back) is required to bake a texture.")
 
-    # If only one side is provided, mirror it as a fallback for the opposite side
     if front_canvas_rgba is None:
         front_canvas_rgba = cv2.flip(back_canvas_rgba, 1)
     if back_canvas_rgba is None:
         back_canvas_rgba = cv2.flip(front_canvas_rgba, 1)
 
-    front_rgb, front_conf = _voronoi_fill_foreground(front_canvas_rgba)
-    back_rgb, back_conf = _voronoi_fill_foreground(back_canvas_rgba)
+    front_rgb, front_conf = _voronoi_fill_foreground(
+        front_canvas_rgba,
+        edge_inset=style.edge_inset,
+        shadow_lift=style.shadow_lift,
+        denoise=style.denoise,
+    )
+    back_rgb, back_conf = _voronoi_fill_foreground(
+        back_canvas_rgba,
+        edge_inset=style.edge_inset,
+        shadow_lift=style.shadow_lift,
+        denoise=style.denoise,
+    )
 
     mask = rig.uv_mask
     pos = rig.pos_map[mask]      # (N, 3)
@@ -222,26 +309,57 @@ def bake_psx_texture(
     w_front = t * t * (3.0 - 2.0 * t)
     w_back = 1.0 - w_front
 
-    # Bias slightly toward whichever side actually had real foreground pixels at the side seam
+    # Bias toward whichever side actually had solid interior pixels at the side seam
     side_zone = (nz > -blend_w) & (nz < blend_w)
     if np.any(side_zone):
-        wf = w_front[side_zone] * (0.25 + 0.75 * w_front_conf[side_zone])
-        wb = w_back[side_zone] * (0.25 + 0.75 * w_back_conf[side_zone])
+        wf = w_front[side_zone] * (0.20 + 0.80 * w_front_conf[side_zone])
+        wb = w_back[side_zone] * (0.20 + 0.80 * w_back_conf[side_zone])
         denom = np.maximum(wf + wb, 1e-5)
         w_front[side_zone] = wf / denom
         w_back[side_zone] = wb / denom
 
     blended = c_front * w_front[:, None] + c_back * w_back[:, None]
 
+    # Optional dedicated close-up face photo projected cleanly onto the front face vertices
+    if face_closeup_rgba is not None:
+        face_rgb = _lift_shadows_and_denoise(
+            face_closeup_rgba[:, :, :3],
+            shadow_lift=style.shadow_lift * 0.7,
+            denoise=style.denoise * 0.4,
+        )
+        fh, fw = face_rgb.shape[:2]
+        # Face bounding region on male_casual.fbx: X in [-0.095, +0.095], Y in [1.465, 1.695], nz > 0.15
+        in_face = (
+            (pos[:, 1] >= 1.465)
+            & (pos[:, 1] <= 1.695)
+            & (np.abs(pos[:, 0]) <= 0.105)
+            & (nz > 0.15)
+        )
+        if np.any(in_face):
+            u_f = (pos[in_face, 0] + 0.095) / 0.190
+            v_f = 1.0 - (pos[in_face, 1] - 1.465) / 0.230
+            c_face = _bilinear_sample(face_rgb, u_f * (fw - 1), v_f * (fh - 1))
+            # Soft feather near outer face boundary and grazing normal angles
+            edge_x = np.clip(1.0 - np.abs(pos[in_face, 0]) / 0.105, 0.0, 1.0)
+            edge_y = np.clip(np.minimum(pos[in_face, 1] - 1.465, 1.695 - pos[in_face, 1]) / 0.035, 0.0, 1.0)
+            edge_n = np.clip((nz[in_face] - 0.15) / 0.30, 0.0, 1.0)
+            w_face = np.clip(edge_x * 2.5, 0.0, 1.0) * edge_y * edge_n
+            blended[in_face] = blended[in_face] * (1.0 - w_face[:, None]) + c_face * w_face[:, None]
+
     raw_tex = np.zeros((UV_SIZE, UV_SIZE, 3), dtype=np.uint8)
     raw_tex[mask] = np.clip(np.round(blended), 0, 255).astype(np.uint8)
+
+    # Identify front face pixels in UV space for face-priority sharpness & resolution
+    face_uv_mask = np.zeros((UV_SIZE, UV_SIZE), dtype=bool)
+    is_face_px = (pos[:, 1] >= 1.45) & (pos[:, 1] <= 1.72) & (nz > 0.10)
+    mask_ys, mask_xs = np.where(mask)
+    face_uv_mask[mask_ys[is_face_px], mask_xs[is_face_px]] = True
 
     # Dilate UV islands to eliminate dark mip/edge seams
     padded = _dilate_uv_islands(raw_tex, mask, iterations=10)
 
-    # Apply PSX era graphic style
-    psx_rgb = _apply_psx_style(padded, style)
+    # Apply PSX era graphic style with face-priority detail
+    psx_rgb = _apply_psx_style(padded, face_uv_mask, style)
 
-    # Return RGBA (256x256) matching original man_tex.png format
     psx_rgba = np.dstack([psx_rgb, np.full((UV_SIZE, UV_SIZE), 255, dtype=np.uint8)])
     return psx_rgba

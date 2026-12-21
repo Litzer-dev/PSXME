@@ -318,7 +318,7 @@ def _apply_tps_pose_warp(
     # Clamp extreme per-point displacements so outlier limbs never fold the image
     delta = blended_dst - src_canvas_pts
     mag = np.linalg.norm(delta, axis=1, keepdims=True)
-    max_shift = 72.0
+    max_shift = 144.0
     scale_down = np.where(mag > max_shift, max_shift / np.maximum(mag, 1e-5), 1.0)
     blended_dst = src_canvas_pts + delta * scale_down
 
@@ -331,7 +331,7 @@ def _apply_tps_pose_warp(
     ctrl_disp = np.vstack([src_canvas_pts - blended_dst, np.zeros_like(corners)])
 
     # Inverse mapping (dst -> src) for cv2.remap evaluated on a fast 48x96 coarse grid
-    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=180.0)
+    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=720.0)
 
     gw, gh = 48, 96
     gx = np.linspace(0, CANVAS_W - 1, gw, dtype=np.float32)
@@ -415,3 +415,33 @@ def render_aligned_canvas(
             )
 
     return warped
+
+
+def load_and_crop_face_closeup(image_bytes: bytes) -> np.ndarray:
+    """Load a selfie/headshot and auto-crop tightly around the face using MediaPipe Face Detection."""
+    pil_img = Image.open(io.BytesIO(image_bytes))
+    pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
+    if max(pil_img.size) > 1280:
+        pil_img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+
+    rgb = np.asarray(pil_img, dtype=np.uint8)
+    h, w = rgb.shape[:2]
+
+    with mp.solutions.face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.45) as fd:
+        res = fd.process(rgb)
+        if res.detections:
+            box = res.detections[0].location_data.relative_bounding_box
+            cx = (box.xmin + box.width * 0.5) * w
+            cy = (box.ymin + box.height * 0.48) * h
+            fw = box.width * w * 1.45
+            fh = fw * (230.0 / 190.0)  # Match rig face projection aspect ratio (0.190 x 0.230m)
+            x0 = int(max(0, round(cx - fw * 0.5)))
+            y0 = int(max(0, round(cy - fh * 0.5)))
+            x1 = int(min(w, round(cx + fw * 0.5)))
+            y1 = int(min(h, round(cy + fh * 0.5)))
+            if (x1 - x0) > 32 and (y1 - y0) > 32:
+                rgb = rgb[y0:y1, x0:x1]
+
+    resized = cv2.resize(rgb, (256, 310), interpolation=cv2.INTER_AREA)
+    return np.dstack([resized, np.full((310, 256), 255, dtype=np.uint8)])
+

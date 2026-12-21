@@ -22,6 +22,7 @@ from .photo_prep import (
     AlignParams,
     compute_auto_align,
     detect_photo_landmarks,
+    load_and_crop_face_closeup,
     load_and_segment_photo,
     render_aligned_canvas,
 )
@@ -69,15 +70,20 @@ class StyleModel(BaseModel):
     color_bits: int = 5
     dither_strength: float = 1.0
     palette_colors: int = 0
-    contrast: float = 1.12
+    contrast: float = 1.10
     saturation: float = 1.08
-    sharpen: float = 0.65
+    sharpen: float = 0.70
     seam_blend: float = 0.25
+    shadow_lift: float = 0.38
+    edge_inset: int = 6
+    face_boost: float = 0.65
+    denoise: float = 0.40
 
 
 class BakeRequest(BaseModel):
     front_id: Optional[str] = None
     back_id: Optional[str] = None
+    face_id: Optional[str] = None
     front_align: AlignModel = AlignModel()
     back_align: AlignModel = AlignModel()
     style: StyleModel = StyleModel()
@@ -151,12 +157,30 @@ async def upload_photo(
     cutout_model: str = Form(DEFAULT_CUTOUT_MODEL),
     file: UploadFile = File(...),
 ):
-    if side not in ("front", "back"):
-        raise HTTPException(status_code=400, detail="side must be 'front' or 'back'")
+    if side not in ("front", "back", "face"):
+        raise HTTPException(status_code=400, detail="side must be 'front', 'back', or 'face'")
 
     raw_bytes = await file.read()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Empty file")
+
+    if side == "face":
+        try:
+            rgba = load_and_crop_face_closeup(raw_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not decode face image: {exc}") from exc
+        if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
+            PHOTO_STORE.pop(next(iter(PHOTO_STORE)), None)
+        photo_id = uuid.uuid4().hex[:12]
+        PHOTO_STORE[photo_id] = {"rgba": rgba, "landmarks": {}}
+        return {
+            "photo_id": photo_id,
+            "side": "face",
+            "width": int(rgba.shape[1]),
+            "height": int(rgba.shape[0]),
+            "pose_detected": True,
+            "preview_url": f"/api/photo/{photo_id}/preview",
+        }
 
     return _store_and_align_photo(raw_bytes, side, remove_bg, cutout_model)
 
@@ -239,9 +263,16 @@ def bake_texture(req: BakeRequest):
         saturation=req.style.saturation,
         sharpen=req.style.sharpen,
         seam_blend=req.style.seam_blend,
+        shadow_lift=req.style.shadow_lift,
+        edge_inset=req.style.edge_inset,
+        face_boost=req.style.face_boost,
+        denoise=req.style.denoise,
     )
 
-    baked_rgba = bake_psx_texture(RIG, front_canvas, back_canvas, style)
+    face_entry = PHOTO_STORE.get(req.face_id) if req.face_id else None
+    face_rgba = face_entry["rgba"] if face_entry is not None else None
+
+    baked_rgba = bake_psx_texture(RIG, front_canvas, back_canvas, style, face_closeup_rgba=face_rgba)
     png_bytes = _rgba_to_png_bytes(baked_rgba)
     return Response(
         content=png_bytes,

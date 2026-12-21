@@ -12,6 +12,7 @@ const state = {
     front: { id: null, img: null, align: defaultAlign(), autoAlign: defaultAlign() },
     back: { id: null, img: null, align: defaultAlign(), autoAlign: defaultAlign() },
   },
+  faceId: null,
   bakedBlobUrl: null,
   bakedBlob: null,
   animMode: 'idle',
@@ -557,6 +558,49 @@ function setupDropzone(side, dropId, inputId) {
 setupDropzone('front', 'dropFront', 'inputFront');
 setupDropzone('back', 'dropBack', 'inputBack');
 
+// Optional close-up face dropzone
+{
+  const dropFace = $('dropFace');
+  const inputFace = $('inputFace');
+  const uploadFace = async (file) => {
+    if (!file) return;
+    setStatus('Cropping & enhancing close-up face...');
+    const fd = new FormData();
+    fd.append('side', 'face');
+    fd.append('file', file);
+    try {
+      const res = await fetch('/api/photo/upload', { method: 'POST', body: fd });
+      if (!res.ok) throw new Error(`Face upload failed (${res.status})`);
+      const data = await res.json();
+      state.faceId = data.photo_id;
+      dropFace.classList.add('has-photo');
+      $('faceState').textContent = file.name;
+      if (state.photos.front.id || state.photos.back.id) {
+        await bakeTextureNow();
+      } else {
+        setStatus('Face ready — now upload or capture front/back');
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus(`Error: ${err.message}`);
+    }
+  };
+  inputFace.addEventListener('change', (e) => {
+    if (e.target.files?.[0]) uploadFace(e.target.files[0]);
+    inputFace.value = '';
+  });
+  dropFace.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropFace.classList.add('is-dragover');
+  });
+  dropFace.addEventListener('dragleave', () => dropFace.classList.remove('is-dragover'));
+  dropFace.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropFace.classList.remove('is-dragover');
+    if (e.dataTransfer?.files?.[0]) uploadFace(e.dataTransfer.files[0]);
+  });
+}
+
 function setActiveSide(side) {
   state.activeSide = side;
   document.querySelectorAll('.tab-btn[data-side]').forEach((btn) => {
@@ -583,6 +627,10 @@ function collectStyleParams() {
     saturation: parseFloat($('rngSaturation').value),
     sharpen: parseFloat($('rngSharpen').value),
     seam_blend: parseFloat($('rngSeam').value),
+    shadow_lift: parseFloat($('rngShadowLift').value),
+    edge_inset: parseInt($('rngEdgeInset').value, 10),
+    face_boost: parseFloat($('rngFaceBoost').value),
+    denoise: parseFloat($('rngDenoise').value),
   };
 }
 
@@ -605,6 +653,7 @@ async function bakeTextureNow() {
   const payload = {
     front_id: state.photos.front.id,
     back_id: state.photos.back.id,
+    face_id: state.faceId,
     front_align: state.photos.front.align,
     back_align: state.photos.back.align,
     style: collectStyleParams(),
@@ -688,6 +737,9 @@ const styleInputs = [
   ['rngContrast', 'valContrast'],
   ['rngSaturation', 'valSaturation'],
   ['rngSharpen', 'valSharpen'],
+  ['rngFaceBoost', 'valFaceBoost'],
+  ['rngShadowLift', 'valShadowLift'],
+  ['rngDenoise', 'valDenoise'],
   ['rngSeam', 'valSeam'],
 ];
 for (const [id, outId] of styleInputs) {
@@ -696,6 +748,10 @@ for (const [id, outId] of styleInputs) {
   });
   $(id).addEventListener('change', () => scheduleBake(50));
 }
+$('rngEdgeInset').addEventListener('input', (e) => {
+  $('valEdgeInset').textContent = `${e.target.value}px`;
+});
+$('rngEdgeInset').addEventListener('change', () => scheduleBake(50));
 for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
   $(selId).addEventListener('change', () => scheduleBake(40));
 }

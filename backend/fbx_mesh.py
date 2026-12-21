@@ -17,8 +17,8 @@ PROJ_X_MIN = -0.48
 PROJ_X_MAX = 0.48
 PROJ_Y_MIN = -0.08
 PROJ_Y_MAX = 1.84
-CANVAS_W = 384
-CANVAS_H = 768
+CANVAS_W = 768
+CANVAS_H = 1536
 UV_SIZE = 256
 
 
@@ -259,7 +259,7 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
         cv2.fillConvexPoly(fill, poly, 255)
 
     # Extract crisp outline using morphological gradient
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     edge = cv2.morphologyEx(fill, cv2.MORPH_GRADIENT, kernel)
 
     rgba = np.zeros((CANVAS_H, CANVAS_W, 4), dtype=np.uint8)
@@ -271,9 +271,9 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
     guide_ys = [1.726, 1.46, 1.38, 0.90, 0.001]
     for gy in guide_ys:
         _, py = world_to_canvas(np.array([0.0]), np.array([gy]), is_back=is_back)
-        iy = int(np.clip(round(float(py[0])), 0, CANVAS_H - 1))
-        rgba[iy, 8:26] = [66, 245, 197, 140]
-        rgba[iy, CANVAS_W - 26 : CANVAS_W - 8] = [66, 245, 197, 140]
+        iy = int(np.clip(round(float(py[0])), 1, CANVAS_H - 2))
+        rgba[iy - 1 : iy + 2, 16:52] = [66, 245, 197, 150]
+        rgba[iy - 1 : iy + 2, CANVAS_W - 52 : CANVAS_W - 16] = [66, 245, 197, 150]
 
     return rgba
 
