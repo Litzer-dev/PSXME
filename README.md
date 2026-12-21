@@ -1,5 +1,7 @@
 # PSXME — PSX Character Rig Texture Studio
 
+> **Single Source of Truth:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete system architecture, rig coordinates, AI pipelines, GPU acceleration matrix, and API reference. **Keep `ARCHITECTURE.md` updated whenever any feature or mechanic changes.**
+
 Turn front and back photos of a person into a PlayStation 1 era low-poly 3D character applied directly to `male_casual.fbx`.
 
 ## Features

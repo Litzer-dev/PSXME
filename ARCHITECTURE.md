@@ -1,0 +1,203 @@
+# PSXME — Master Architecture & Mechanics (Single Source of Truth)
+
+> **MAINTENANCE RULE (MANDATORY ON EVERY PC & AGENT SESSION):**
+> This file (`ARCHITECTURE.md`) is the **one true source of truth** for the PSXME project.
+> Whenever any system, AI model, rig coordinate, API endpoint, shader, export pipeline, or UI control is added, changed, or removed — on any computer — **this document MUST be updated in the same commit**.
+
+---
+
+## 1. Project Overview
+
+**PSXME** is a local web application that turns Front & Back photos (plus optional Left/Right side head scans) of a real person into an authentic **PlayStation 1 (PSX) era** rigged 3D character applied to `male_casual.fbx`.
+
+- **Backend**: Python 3.12 + FastAPI + Uvicorn + OpenCV + NumPy + SciPy + Pillow + MediaPipe + rembg (ONNX Runtime with GPU acceleration).
+- **Frontend**: Vanilla ES Modules + Three.js (`FBXLoader`, `OrbitControls`, `GLTFExporter` served locally from `node_modules/three`, zero CDN dependency).
+- **Repository**: `https://github.com/Litzer-dev/PSXME`
+
+### Directory Layout
+```
+PSXME/
+├── ARCHITECTURE.md          # Single source of truth (this file)
+├── README.md                # Quick-start guide
+├── run.py                   # 1-command launcher (prints GPU info, starts server on :8420, opens browser)
+├── requirements.txt         # Python dependencies
+├── package.json             # Local Three.js dependency
+├── male_casual.zip          # Original untouched rig archive
+├── assets/
+│   ├── male_casual.fbx      # Extracted FBX 7400 binary rigged mesh
+│   └── man_tex.png          # Original reference 256×256 UV texture atlas
+├── models/
+│   └── hair_segmenter.tflite# Auto-downloaded (~781 KB, gitignored) MediaPipe Hair Segmenter
+├── backend/
+│   ├── __init__.py
+│   ├── hardware.py          # Cross-platform GPU detection (CUDA, DirectML, ROCm, Metal/CoreML, CPU)
+│   ├── fbx_mesh.py          # Binary FBX 7400 parser, UV-to-3D lookup tables, rig silhouettes
+│   ├── photo_prep.py        # rembg cutout + edge refinement, MediaPipe Heavy pose align, TPS warp, FaceMesh crop
+│   ├── pose_tracker.py      # Real-time webcam body & FaceMesh yaw/pitch tracking + burst sharpness scorer
+│   ├── hair_sculpt.py       # MediaPipe Hair Segmenter + tapered low-poly PSX hairstyle mesh generator
+│   ├── psx_baker.py         # 3D-to-UV projection, eroded Voronoi fill, shadow lift, Bayer RGB555 & CLUT baker
+│   └── server.py            # FastAPI REST API + static file server
+└── frontend/
+    ├── index.html           # 3-column PSXME Studio Workbench + AI Camera Booth modal
+    ├── styles.css           # Token-driven dark studio UI
+    └── app.js               # Three.js PSX shader viewer, bone animations, hair mesh, camera booth, PNG/GLB/GIF exports
+```
+
+---
+
+## 2. 3D Rig & Coordinate System (`male_casual.fbx`)
+
+- **Format**: Kaydara FBX Binary v7400 (`UnitScaleFactor = 100.0`).
+- **Mesh Stats**: `498` vertices, `952` triangulated faces, `768` UV coordinates (`ByPolygonVertex` / `IndexToDirect`), single material (`hero`), single texture (`man_tex.png`, `256×256` RGBA).
+- **World Space Orientation**:
+  - **`+Y` = Up** (`0.0006 m` feet to `1.7263 m` crown of head)
+  - **`+Z` = Front** (face & front torso)
+  - **`-Z` = Back** (back of head & back torso)
+  - **`+X` = Anatomical Left** (viewer's right when looking at front); **`-X` = Anatomical Right** (`[-0.3356, +0.3356]`).
+- **Orthographic Projection Canvas** (`backend/fbx_mesh.py`):
+  - Resolution: **`768 × 1536`** (isotropic `1:2` aspect ratio).
+  - World bounds: `X ∈ [-0.48, +0.48]`, `Y ∈ [-0.08, +1.84]`.
+  - Front projection uses `+x`; Back projection uses `-x` (viewed from `-Z`).
+- **Measured Ground-Truth 3D Anchors** (measured directly from `male_casual.fbx` + `man_tex.png` UV-to-3D map):
+  - **Eyes**: `X = ±0.0265`, `Y = 1.5985`, `Z ≈ +0.092`
+  - **Nose Tip**: `X = 0.000`, `Y = 1.5585`, `Z = +0.108`
+  - **Mouth Corners**: `X = ±0.020`, `Y = 1.5344`, `Z ≈ +0.087`
+  - **Ears**: `X = ±0.072`, `Y = 1.552..1.592` (center `1.574`), `Z = -0.014..+0.006`
+  - **Shoulders**: `X = ±0.185`, `Y = 1.375`
+  - **Elbows / Wrists**: `X = ±0.255, Y = 1.105` / `X = ±0.295, Y = 0.840`
+  - **Hips / Knees / Ankles**: `Y = 0.910` / `0.485` / `0.085`
+- **Skeleton Bones**: `rig`, `pelvis`, `spine`, `chest`, `neck`, `head`, `shoulder_left/right`, `upper_arm_left/right`, `forearm_left/right`, `hand_left/right`, `thumb.01/02.L/R`, `f_middle.01.L/R`, `thigh_left/right`, `shin.L/R`, `foot_left/right`.
+
+---
+
+## 3. Cross-Platform GPU & Hardware Acceleration (`backend/hardware.py`)
+
+`detect_hardware()` runs automatically at startup, detects the primary discrete GPU over integrated graphics, selects the fastest available ONNX Runtime execution provider, passes `providers=HARDWARE.ort_providers` into every `rembg` session, and displays the active accelerator in the topbar (`GET /api/system/hardware`).
+
+| Platform & GPU | Preferred ONNX Runtime Provider | Recommended Package |
+|---|---|---|
+| **Windows + AMD / Intel GPU** | `DmlExecutionProvider` (DirectML) | `pip uninstall -y onnxruntime && pip install onnxruntime-directml` |
+| **Windows / Linux + NVIDIA GPU** | `CUDAExecutionProvider` (→ DirectML fallback on Win) | `pip uninstall -y onnxruntime && pip install onnxruntime-gpu` |
+| **Linux + AMD GPU** | `ROCMExecutionProvider` | `pip install onnxruntime-rocm` |
+| **macOS Apple Silicon (M1–M4)** | `CoreMLExecutionProvider` (Metal / ANE) | `pip install -U onnxruntime` |
+| **Fallback (Any OS)** | `CPUExecutionProvider` | `pip install onnxruntime` |
+
+---
+
+## 4. AI Models & Computer Vision Mechanics
+
+### A. Background Cutout & Edge Refinement (`backend/photo_prep.py`)
+- Uses `rembg` with selectable local models (auto-downloaded and cached on first use):
+  - `birefnet-portrait` (default — highest portrait/hair accuracy)
+  - `isnet-general-use` (sharp edges)
+  - `u2net_human_seg` (full-body human segmentation)
+  - `u2netp` (lightweight fallback)
+- Post-cutout `_refine_cutout_rgba()` pipeline:
+  1. **Largest connected component** filter removes stray background objects.
+  2. **Alpha matte tightening** (`(a - 0.08) / 0.86`) removes semi-transparent background halos.
+  3. **Edge color decontamination** replaces semi-transparent fringe RGB with nearest solid interior RGB via OpenCV distance transform.
+
+### B. Pose-Guided Alignment & Thin-Plate Spline Body Warp (`backend/photo_prep.py`)
+- Runs **MediaPipe Pose Heavy (`model_complexity=2`, `static_image_mode=True`)** on uploaded/captured photos to extract 17 landmarks (eyes, nose, mouth, shoulders, elbows, wrists, hips, knees, ankles).
+- Computes rigid auto-alignment (`scale`, `offset_x`, `offset_y`, `stretch_x`) from shoulder-to-ankle span and shoulder width (falling back to alpha bounding box if pose isn't detected).
+- When `pose_warp > 0` (default `0.75`), applies a regularized **Thin-Plate Spline (`scipy.interpolate.RBFInterpolator`, `smoothing=320.0`)** evaluated on a fast `48×96` grid and remapped with `cv2.remap` (~15 ms) so the person's joints match `male_casual.fbx`'s exact A-pose and facial feature positions.
+
+### C. Guided AI Webcam Auto-Capture Booth (`backend/pose_tracker.py`, `frontend/app.js`)
+- **Step 1 (`front`) & Step 2 (`back`)**: Streams `320px` probe frames to `POST /api/camera/analyze` using **MediaPipe Pose Heavy (`model_complexity=2`)**. Checks 5 live gates:
+  1. `full_body` — head-to-ankles visible, centered, `52%–94%` frame height.
+  2. `facing` — raw unmirrored shoulder X order (`L_SHOULDER.x > R_SHOULDER.x` for Front, reversed for Back) and non-profile shoulder span.
+  3. `pose` — level shoulders & arms down in relaxed A-pose.
+  4. `quality` — Laplacian sharpness ≥ `28.0` and mean brightness ∈ `[42, 230]`.
+  5. `stillness` — mean inter-frame landmark displacement ≤ `0.014`.
+- **Step 3 (`3. Sides` / `AI Side Scan`)**: Uses **MediaPipe FaceMesh (468 3D landmarks)** to track head yaw (`left` ≥ `+0.24`, `right` ≤ `-0.24`), level roll, framing, sharpness, and stillness, guiding a 2-arc **LEFT → RIGHT** side-profile scan (preserving the natural full-body front face).
+- **Sharpness Burst Capture**: Each capture grabs a full-resolution burst (5 frames body / 3 frames side scan) and sends it to `POST /api/camera/burst-upload`, where `pick_sharpest_frame()` selects the crispest frame by central Laplacian variance.
+
+### D. AI Hair Segmentation & Tapered PSX Hair Mesh (`backend/hair_sculpt.py`)
+- Uses Google's official open-source **MediaPipe Hair Segmenter** (`models/hair_segmenter.tflite`, loaded via `model_asset_buffer` to avoid Windows MediaPipe path bugs).
+- Segments actual hair pixels on a tight head crop (`Y ∈ [1.30, 1.84]`), extracts median hair RGB color, and classifies hair extent (`none` / `spiky` / `curly` / `medium` / `long` / `bun`).
+- Rather than distorting `male_casual.fbx`'s head/face vertices, generates a separate **tapered low-poly PSX hair lock mesh** textured with a 64×64 Bayer-dithered PSX hair strand texture and parented directly to `bonesByName['head']` (so it animates and exports in `.glb`). Defaults to `none` (clean base head) for short haircuts.
+
+---
+
+## 5. 3D-to-UV Texture Baking & PSX Graphics Engine
+
+### Backend Baker (`backend/psx_baker.py`)
+1. **Shadow Lift & Skin Denoise**: Edge-preserving bilateral filter (`denoise`) + LAB luminance local illumination equalization and shadow recovery (`shadow_lift`) to even out dark lower legs and under-chin shadows.
+2. **Eroded-Interior Voronoi Fill**: Erodes the foreground silhouette inward by `edge_inset` px (default `6px`) before Voronoi distance-transform extrapolation so narrow bare limbs on wider rig geometry always pull clean interior skin/cloth instead of dark silhouette fringe pixels.
+3. **3D Normal-Weighted Projection**:
+   - Samples `rig.pos_map` and `rig.norm_map` (`256×256`) to blend Front (+Z) and Back (−Z) smoothly via smoothstep on `nz` weighted by interior confidence.
+   - Side-profile scans (`face_views.left/right`) blend strictly into the **ear/sideburn zone** (`Y ∈ [1.540, 1.675]`, `Z ∈ [-0.065, +0.022]`, `|nx| > 0.55`) with Reinhard LAB color matching so nose/mouth never smear onto the cheeks and ears never drop onto the neck.
+   - Optional manual close-up face (`face_id`) blends via an elliptical facial-oval feather with Reinhard LAB color matching.
+4. **UV Island Padding**: 10-iteration neighbor dilation eliminates dark UV seam bleed.
+5. **PSX Stylization**:
+   - Unsharp detail boost (extra boost on front face UV island).
+   - Contrast & saturation tuning.
+   - Downscale to `tex_res` (`64` / `128` / `256`) with **face-priority 1-tier higher resolution** (`face_boost`).
+   - **RGB555 (5-bit)** quantization (or 4/6/8-bit) with **4×4 Bayer ordered dithering**, tapered in deep blacks (`luma < 28`) to prevent greenish checker noise on black clothing, plus optional **CLUT palettization** (16–256 colors).
+   - Nearest-neighbor upscale back to `256×256` RGBA (`man_tex.png` drop-in format).
+
+### Frontend Three.js PSX Viewport (`frontend/app.js`)
+- Custom `MeshLambertMaterial` (`onBeforeCompile`) implementing:
+  - **PS1 Clip-Space Vertex Snapping** (`uSnapRes`) after `#include <project_vertex>`.
+  - **Affine Texture Mapping** (`vMapUv *= vPsxW` *after* `gl_Position` is projected, divided by `vPsxW` in fragment shader).
+  - **`THREE.NearestFilter`** with `generateMipmaps = false`.
+- Selectable internal render resolution (`180p` / `240p` / `360p` / `HD`) upscaled with CSS `image-rendering: pixelated` + toggleable CRT scanlines.
+- Procedural bone animations (`Idle`, `Walk`, `Turntable`, `A-Pose`) & camera presets (`Front`, `Back`, `3/4`, `Face`).
+- **Exports**:
+  - `man_tex.png` (baked 256×256 PSX texture)
+  - `psxme_character.glb` (rigged `SkinnedMesh` + skeleton + baked PSX texture + optional AI hair mesh via `GLTFExporter`)
+  - `psxme_turntable.gif` (24-frame 360° PSX capture encoded server-side via Pillow)
+  - `psxme_render.png` (current PSX viewport screenshot)
+
+---
+
+## 6. HTTP API Reference (`backend/server.py`)
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /` | Serves `frontend/index.html` |
+| `GET /api/system/hardware` | Returns detected GPU, vendor, active ONNX provider, and install hint |
+| `GET /api/rig/info` | Returns rig stats, normalized bounds, hardware info, and asset URLs |
+| `GET /api/rig/silhouette/{side}` | Returns `768×1536` translucent rig alignment silhouette PNG (`front` / `back`) |
+| `POST /api/photo/upload` | Uploads `front`, `back`, or `face`; runs cutout, pose detection, and auto-alignment |
+| `GET /api/photo/{photo_id}/preview` | Returns segmented RGBA PNG for the alignment canvas |
+| `POST /api/camera/analyze` | Evaluates live webcam probe frame (`front`, `back`, `face_center`, `face_left`, `face_right`, `face_up`) |
+| `POST /api/camera/burst-upload` | Picks sharpest burst frame, runs cutout/crop & alignment |
+| `POST /api/bake` | Bakes and returns `256×256` PSX texture PNG from front/back/face views + style params |
+| `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, color, and tapered PSX hair mesh |
+| `POST /api/export/gif` | Encodes base64 viewport frames into a loopable palette-optimized `.gif` |
+
+---
+
+## 7. Setting Up on Another PC
+
+```bash
+git clone https://github.com/Litzer-dev/PSXME.git
+cd PSXME
+pip install -r requirements.txt
+npm install
+```
+
+Then enable GPU acceleration for that machine's hardware:
+- **Windows (AMD Radeon / Intel Arc)**: `pip uninstall -y onnxruntime && pip install onnxruntime-directml`
+- **Windows / Linux (NVIDIA RTX/GTX)**: `pip uninstall -y onnxruntime && pip install onnxruntime-gpu`
+- **macOS (Apple Silicon M1–M4)**: already uses Metal/CoreML via standard `onnxruntime`
+
+Launch:
+```bash
+python run.py
+```
+First run automatically downloads and caches `models/hair_segmenter.tflite` (~781 KB), MediaPipe `pose_landmark_heavy.tflite`, and the selected `rembg` cutout weights (e.g., `birefnet-portrait`).
+
+---
+
+## 8. Version & Milestone Log
+
+- `2936d47` — Initial PSXME studio: FBX binary parser, 3D UV baker, Three.js PSX shader viewer, PNG/GLB/GIF exports.
+- `dce760a` — Local MediaPipe Pose Guided AI Webcam Auto-Capture Booth.
+- `a669665` — Fixed Three.js affine UV shader ordering, bake queue race, and live texture uploads.
+- `fea4b0d` — Upgraded to BiRefNet/ISNet cutout + edge refinement, MediaPipe Heavy pose alignment + TPS warp, and 5-frame sharpness burst.
+- `40a25bc` — Doubled projection canvas to `768×1536`, added eroded-interior Voronoi limb cleanup, LAB shadow lift, bilateral skin denoise, and face-priority detail.
+- `e8f3906` / `5306f08` / `cbe2fc2` / `f21f4bb` — Added FaceMesh side-profile scanning, Reinhard LAB color matching, dark-fabric dither tapering, and kept natural full-body front face.
+- `d66ed7b` / `13c06b6` / `c392ca9` — Added MediaPipe Hair Segmenter (`model_asset_buffer`), replaced dome shell with tapered PSX hair styles, added cross-platform GPU acceleration (`hardware.py` + DirectML/CUDA/ROCm/Metal).
+- `ed7b3f0` — Calibrated exact 3D eye, nose, mouth, and ear coordinates directly from `male_casual.fbx` + `man_tex.png`.
