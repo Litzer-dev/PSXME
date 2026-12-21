@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PSXME — PSX Character Rig Texture Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">PSXME</span>
+      <span class="brand-sub">Front + Back Photo to PSX Rig</span>
+    </div>
+    <div class="topbar-status">
+      <span id="statusText" class="status-text">Loading male_casual.fbx rig...</span>
+      <button id="btnBake" class="btn btn-primary" disabled>Bake PSX Texture</button>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <!-- Left Column: Photos & Rig Silhouette Alignment -->
+    <section class="panel panel-left" aria-label="Photo inputs and rig alignment">
+      <div class="panel-header">
+        <h2>Photos &amp; Alignment</h2>
+        <label class="toggle-inline" title="Automatically remove photo background using rembg">
+          <input type="checkbox" id="chkRemoveBg" checked />
+          <span>Auto cutout</span>
+        </label>
+      </div>
+
+      <div class="upload-row">
+        <label class="dropzone" id="dropFront" for="inputFront">
+          <input type="file" id="inputFront" accept="image/*" hidden />
+          <span class="drop-title">Front photo</span>
+          <span class="drop-state" id="frontState">Drop or click</span>
+        </label>
+        <label class="dropzone" id="dropBack" for="inputBack">
+          <input type="file" id="inputBack" accept="image/*" hidden />
+          <span class="drop-title">Back photo</span>
+          <span class="drop-state" id="backState">Drop or click</span>
+        </label>
+      </div>
+
+      <div class="side-tabs" role="tablist" aria-label="Active alignment side">
+        <button class="tab-btn is-active" data-side="front" role="tab" aria-selected="true">Align front</button>
+        <button class="tab-btn" data-side="back" role="tab" aria-selected="false">Align back</button>
+      </div>
+
+      <div class="align-stage-wrap">
+        <canvas id="alignCanvas" width="384" height="768" aria-label="Drag to align photo with rig silhouette"></canvas>
+        <div class="align-hint">Drag to move, scroll to zoom</div>
+      </div>
+
+      <div class="align-controls">
+        <div class="control-row">
+          <label for="rngScale">Scale <output id="valScale">1.00</output></label>
+          <input type="range" id="rngScale" min="0.30" max="2.80" step="0.01" value="1.00" />
+        </div>
+        <div class="control-row">
+          <label for="rngStretch">Width <output id="valStretch">1.00</output></label>
+          <input type="range" id="rngStretch" min="0.65" max="1.45" step="0.01" value="1.00" />
+        </div>
+        <div class="align-actions">
+          <button id="btnFlipX" class="btn btn-ghost" type="button">Flip horizontal</button>
+          <button id="btnResetAlign" class="btn btn-ghost" type="button">Reset auto</button>
+        </div>
+      </div>
+
+      <div class="atlas-card">
+        <div class="atlas-header">
+          <span>UV texture atlas (256×256)</span>
+          <span id="atlasMode" class="mono-dim">Original</span>
+        </div>
+        <img id="atlasPreview" src="/assets/man_tex.png" alt="Baked PSX UV texture atlas" />
+      </div>
+    </section>
+
+    <!-- Center Column: Real-Time PSX 3D Viewport -->
+    <section class="viewport-stage" aria-label="3D PSX character preview">
+      <div class="viewport-frame" id="viewportFrame">
+        <canvas id="glCanvas"></canvas>
+        <div class="crt-overlay" id="crtOverlay" aria-hidden="true"></div>
+
+        <div class="viewport-hud-top">
+          <span class="hud-chip" id="hudRes">240p · PSX</span>
+          <span class="hud-chip" id="hudRig">498 verts · 952 tris</span>
+        </div>
+
+        <div class="viewport-hud-bottom">
+          <div class="btn-group" role="group" aria-label="Rig animation">
+            <button class="chip-btn is-active" data-anim="idle">Idle</button>
+            <button class="chip-btn" data-anim="walk">Walk</button>
+            <button class="chip-btn" data-anim="turntable">Turntable</button>
+            <button class="chip-btn" data-anim="apose">A-Pose</button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Camera preset">
+            <button class="chip-btn" data-cam="front">Front</button>
+            <button class="chip-btn" data-cam="back">Back</button>
+            <button class="chip-btn" data-cam="threequarter">3/4</button>
+            <button class="chip-btn" data-cam="face">Face</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: PSX Style Controls & Exports -->
+    <section class="panel panel-right" aria-label="PSX style settings and export">
+      <div class="panel-header">
+        <h2>PSX Graphic Style</h2>
+      </div>
+
+      <div class="group-block">
+        <h3>Texture baking</h3>
+
+        <div class="control-row">
+          <label for="selTexRes">Texture resolution</label>
+          <select id="selTexRes">
+            <option value="64">64×64 (Ultra chunky)</option>
+            <option value="128" selected>128×128 (Classic PS1)</option>
+            <option value="256">256×256 (Late PS1 / High)</option>
+          </select>
+        </div>
+
+        <div class="control-row">
+          <label for="selColorBits">Color depth</label>
+          <select id="selColorBits">
+            <option value="4">12-bit (RGB444)</option>
+            <option value="5" selected>15-bit (PS1 RGB555)</option>
+            <option value="6">18-bit (RGB666)</option>
+            <option value="8">24-bit (No quantization)</option>
+          </select>
+        </div>
+
+        <div class="control-row">
+          <label for="selPalette">CLUT palette</label>
+          <select id="selPalette">
+            <option value="0" selected>Direct RGB555</option>
+            <option value="16">16 colors (4-bit TIM)</option>
+            <option value="32">32 colors</option>
+            <option value="64">64 colors</option>
+            <option value="128">128 colors</option>
+            <option value="256">256 colors (8-bit TIM)</option>
+          </select>
+        </div>
+
+        <div class="control-row">
+          <label for="rngDither">Bayer dithering <output id="valDither">1.00</output></label>
+          <input type="range" id="rngDither" min="0" max="1.5" step="0.05" value="1.0" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngContrast">Contrast <output id="valContrast">1.12</output></label>
+          <input type="range" id="rngContrast" min="0.7" max="1.6" step="0.02" value="1.12" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngSaturation">Saturation <output id="valSaturation">1.08</output></label>
+          <input type="range" id="rngSaturation" min="0.4" max="1.8" step="0.02" value="1.08" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngSharpen">Detail sharpen <output id="valSharpen">0.65</output></label>
+          <input type="range" id="rngSharpen" min="0" max="1.8" step="0.05" value="0.65" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngSeam">Side seam blend <output id="valSeam">0.25</output></label>
+          <input type="range" id="rngSeam" min="0.05" max="0.50" step="0.02" value="0.25" />
+        </div>
+      </div>
+
+      <div class="group-block">
+        <h3>PSX hardware renderer</h3>
+
+        <div class="control-row">
+          <label for="selRenderRes">Viewport resolution</label>
+          <select id="selRenderRes">
+            <option value="180">180p (Chunky handheld)</option>
+            <option value="240" selected>240p (PlayStation 1)</option>
+            <option value="360">360p (Retro crisp)</option>
+            <option value="0">Native HD</option>
+          </select>
+        </div>
+
+        <div class="control-row">
+          <label for="rngJitter">Vertex snapping <output id="valJitter">160</output></label>
+          <input type="range" id="rngJitter" min="0" max="320" step="10" value="160" />
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="chkAffine" checked />
+          <span>Affine texture warping</span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="chkCrt" checked />
+          <span>CRT scanlines</span>
+        </label>
+      </div>
+
+      <div class="group-block export-block">
+        <h3>Export</h3>
+        <button id="btnExportPng" class="btn btn-accent" type="button">Download PSX texture (.png)</button>
+        <button id="btnExportGlb" class="btn btn-secondary" type="button">Download rigged model (.glb)</button>
+        <div class="export-split">
+          <button id="btnExportGif" class="btn btn-ghost" type="button">Turntable .gif</button>
+          <button id="btnExportShot" class="btn btn-ghost" type="button">Screenshot .png</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
