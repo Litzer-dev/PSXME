@@ -94,108 +94,155 @@ let bonesByName = {};
 let boneRestQuats = {};
 let currentTexture = null;
 let rigNormScale = 1.0;
+let hairShellMesh = null;
+let hairShellTexture = null;
+let hairShellRestWorld = null;
 
 const hairState = {
-  crown_dy: 0.0,
-  width_scale: 1.0,
-  back_length: 0.0,
-  back_volume_dz: 0.0,
+  heightScale: 1.0,
+  widthScale: 1.0,
+  lengthDrop: 0.0,
+  needsMesh: false,
+  hasData: false,
 };
 
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
+function createPSXHairTexture(rgb) {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const [r, g, b] = rgb || [48, 36, 28];
+
+  const imgData = ctx.createImageData(64, 64);
+  const d = imgData.data;
+  const bayer = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+  ];
+  for (let y = 0; y < 64; y++) {
+    // Gentle crown-to-ends shading + vertical PS1 hair strand variation
+    const vShade = 0.84 + 0.24 * (y / 63);
+    for (let x = 0; x < 64; x++) {
+      const strand = Math.sin(x * 1.35) * 0.08 + Math.sin(x * 3.1 + y * 0.15) * 0.05;
+      const mul = vShade + strand;
+      const bOff = (bayer[y & 3][x & 3] / 16 - 0.5) * 8;
+      const i = (y * 64 + x) * 4;
+      d[i] = Math.max(0, Math.min(255, Math.round((r * mul + bOff) / 8) * 8));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round((g * mul + bOff) / 8) * 8));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round((b * mul + bOff) / 8) * 8));
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  return configurePSXTexture(tex);
 }
 
-function applyHairMeshMorph() {
-  if (!rigMeshes.length) return;
-  const crownDy = hairState.crown_dy;
-  const widthScale = hairState.width_scale;
-  const backLen = hairState.back_length;
-  const backVol = hairState.back_volume_dz;
-
-  for (const mesh of rigMeshes) {
-    const rest = mesh.userData.restPos;
-    const worldRest = mesh.userData.worldRestPos;
-    const invScale = mesh.userData.invWorldScale || 1.0;
-    if (!rest || !worldRest) continue;
-
-    const posAttr = mesh.geometry.attributes.position;
-    const arr = posAttr.array;
-
-    for (let i = 0; i < posAttr.count; i++) {
-      const i3 = i * 3;
-      const wx = worldRest[i3];
-      const wy = worldRest[i3 + 1];
-      const wz = worldRest[i3 + 2];
-
-      let dx = 0;
-      let dy = 0;
-      let dz = 0;
-
-      // Only deform vertices in the head/hair region (wy >= 1.44m)
-      if (wy >= 1.44) {
-        // Protect ONLY the inner facial features (eyes, nose, mouth) so forehead/hairline blends smoothly
-        const faceFront = smoothstep(0.04, 0.075, wz);
-        const faceHeight = (1.0 - smoothstep(1.59, 1.64, wy)) * smoothstep(1.46, 1.50, wy);
-        const faceCenter = 1.0 - smoothstep(0.045, 0.078, Math.abs(wx));
-        const faceProtect = faceFront * faceHeight * faceCenter;
-        const hairAllow = 1.0 - faceProtect;
-
-        if (hairAllow > 0.001) {
-          // 1. Smooth dome height & radial volume from skull center (0, 1.58, -0.01) — no forehead shelf!
-          const domeW = smoothstep(1.54, 1.70, wy) * hairAllow;
-          dy += crownDy * domeW;
-
-          // 2. Smooth hair volume / width around crown, temples & back
-          const sideW = smoothstep(1.48, 1.62, wy) * hairAllow;
-          dx += wx * (widthScale - 1.0) * sideW;
-          if (wz < 0.02) {
-            dz += (wz - 0.01) * (widthScale - 1.0) * 0.6 * sideW;
-          }
-
-          // 3. Back hair fullness
-          const backW = smoothstep(0.0, -0.05, wz) * smoothstep(1.48, 1.62, wy) * hairAllow;
-          dz += backVol * backW;
-
-          // 4. Long hair extension (pulls lower back & side hair downward smoothly over neck)
-          if (backLen > 0.005) {
-            const lowerBack =
-              smoothstep(0.01, -0.03, wz) *
-              (1.0 - smoothstep(1.56, 1.65, wy)) *
-              smoothstep(1.44, 1.49, wy) *
-              hairAllow;
-            const sideLong =
-              smoothstep(0.04, 0.08, Math.abs(wx)) *
-              (1.0 - smoothstep(1.55, 1.63, wy)) *
-              smoothstep(1.46, 1.51, wy) *
-              hairAllow *
-              0.45;
-            const longW = Math.min(1.0, lowerBack + sideLong);
-            dy -= backLen * 0.13 * longW;
-            dx += Math.sign(wx) * backLen * 0.022 * longW;
-            dz -= backLen * 0.02 * lowerBack;
-          }
-        }
-      }
-
-      arr[i3] = rest[i3] + dx * invScale;
-      arr[i3 + 1] = rest[i3 + 1] + dy * invScale;
-      arr[i3 + 2] = rest[i3 + 2] + dz * invScale;
-    }
-
-    posAttr.needsUpdate = true;
-    mesh.geometry.computeVertexNormals();
+function removeHairShell() {
+  if (hairShellMesh) {
+    hairShellMesh.parent?.remove(hairShellMesh);
+    hairShellMesh.geometry.dispose();
+    if (hairShellMesh.material) hairShellMesh.material.dispose();
+    hairShellMesh = null;
   }
+  if (hairShellTexture) {
+    hairShellTexture.dispose();
+    hairShellTexture = null;
+  }
+  hairShellRestWorld = null;
+}
+
+function updateHairShellTransform() {
+  if (!hairShellMesh || !hairShellRestWorld) return;
+  const enabled = $('chkAutoHair').checked;
+  hairShellMesh.visible = enabled;
+  if (!enabled) return;
+
+  const headBone = bonesByName['head'];
+  if (!headBone) return;
+
+  // Convert scaled world positions cleanly into head-bone local coordinates
+  const prevAnim = state.animMode;
+  const prevRotY = rigRoot ? rigRoot.rotation.y : 0;
+  resetBonesToRest();
+  if (rigRoot) rigRoot.rotation.y = 0;
+  headBone.updateWorldMatrix(true, false);
+  const invHead = headBone.matrixWorld.clone().invert();
+
+  const posAttr = hairShellMesh.geometry.attributes.position;
+  const arr = posAttr.array;
+  const tmp = new THREE.Vector3();
+  const pivotY = 1.59;
+  const pivotZ = -0.008;
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const i3 = i * 3;
+    const wx = hairShellRestWorld[i3];
+    const wy = hairShellRestWorld[i3 + 1];
+    const wz = hairShellRestWorld[i3 + 2];
+
+    const sx = wx * hairState.widthScale;
+    const sy = pivotY + (wy - pivotY) * hairState.heightScale - (wy < 1.58 ? hairState.lengthDrop * (1.58 - wy) * 5.0 : 0);
+    const sz = pivotZ + (wz - pivotZ) * (0.5 + 0.5 * hairState.widthScale);
+
+    tmp.set(sx, sy, sz).applyMatrix4(invHead);
+    arr[i3] = tmp.x;
+    arr[i3 + 1] = tmp.y;
+    arr[i3 + 2] = tmp.z;
+  }
+  posAttr.needsUpdate = true;
+  hairShellMesh.geometry.computeVertexNormals();
+
+  if (rigRoot) rigRoot.rotation.y = prevRotY;
+  state.animMode = prevAnim;
+}
+
+function buildHairShellFromProfile(hp) {
+  removeHairShell();
+  const badge = $('hairStyleBadge');
+  if (!hp || !hp.detected) {
+    badge.textContent = 'AI Hair: not detected';
+    return;
+  }
+  badge.textContent = `AI Hair: ${hp.style_label}`;
+  hairState.needsMesh = Boolean(hp.needs_mesh);
+  hairState.hasData = Boolean(hp.mesh && hp.mesh.positions && hp.mesh.indices);
+
+  // Only auto-enable the 3D hair shell when AI detects hair extending past the base skull
+  $('chkAutoHair').checked = hairState.needsMesh;
+
+  if (!hairState.hasData || !bonesByName['head']) return;
+
+  hairShellRestWorld = new Float32Array(hp.mesh.positions);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(hp.mesh.positions), 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(hp.mesh.uvs), 2));
+  geom.setIndex(hp.mesh.indices);
+
+  hairShellTexture = createPSXHairTexture(hp.hair_color);
+  const mat = createPSXMaterial(hairShellTexture);
+  mat.side = THREE.DoubleSide;
+
+  hairShellMesh = new THREE.Mesh(geom, mat);
+  hairShellMesh.name = 'PSXME_AI_HairShell';
+  bonesByName['head'].add(hairShellMesh);
+
+  hairState.heightScale = 1.0;
+  hairState.widthScale = 1.0;
+  hairState.lengthDrop = 0.0;
+  syncHairSliders();
+  updateHairShellTransform();
 }
 
 function syncHairSliders() {
-  $('rngHairHeight').value = hairState.crown_dy.toFixed(3);
-  $('valHairHeight').textContent = `${hairState.crown_dy >= 0 ? '+' : ''}${hairState.crown_dy.toFixed(2)}m`;
-  $('rngHairWidth').value = hairState.width_scale.toFixed(2);
-  $('valHairWidth').textContent = `${hairState.width_scale.toFixed(2)}×`;
-  $('rngHairLength').value = hairState.back_length.toFixed(2);
-  $('valHairLength').textContent = hairState.back_length.toFixed(2);
+  $('rngHairHeight').value = hairState.heightScale.toFixed(2);
+  $('valHairHeight').textContent = `${hairState.heightScale.toFixed(2)}×`;
+  $('rngHairWidth').value = hairState.widthScale.toFixed(2);
+  $('valHairWidth').textContent = `${hairState.widthScale.toFixed(2)}×`;
+  $('rngHairLength').value = hairState.lengthDrop.toFixed(2);
+  $('valHairLength').textContent = `${hairState.lengthDrop.toFixed(2)}m`;
 }
 
 function createPSXMaterial(mapTexture) {
@@ -804,26 +851,17 @@ async function bakeTextureNow() {
     applyTextureToRig(blob);
     setStatus(`Baked PSX texture in ${ms}ms`);
 
-    // Auto-sculpt 3D hair mesh to match user's real hair silhouette if enabled
-    if ($('chkAutoHair').checked) {
-      fetch('/api/hair/fit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+    // Run MediaPipe Hair Segmenter to build optional low-poly PSX 3D hair shell (keeps head/face 100% clean)
+    fetch('/api/hair/fit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((hp) => {
+        if (hp) buildHairShellFromProfile(hp);
       })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((hp) => {
-          if (hp && hp.detected) {
-            hairState.crown_dy = hp.crown_dy;
-            hairState.width_scale = hp.width_scale;
-            hairState.back_length = hp.back_length;
-            hairState.back_volume_dz = hp.back_volume_dz;
-            syncHairSliders();
-            applyHairMeshMorph();
-          }
-        })
-        .catch(() => {});
-    }
+      .catch(() => {});
   } catch (err) {
     console.error(err);
     setStatus(`Bake error: ${err.message}`);
@@ -902,29 +940,29 @@ for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
   $(selId).addEventListener('change', () => scheduleBake(40));
 }
 
-// 3D Hair Mesh Sculpt Controls
+// AI 3D Hair Shell Controls
+$('chkAutoHair').addEventListener('change', updateHairShellTransform);
 $('rngHairHeight').addEventListener('input', (e) => {
-  hairState.crown_dy = parseFloat(e.target.value);
-  $('valHairHeight').textContent = `${hairState.crown_dy >= 0 ? '+' : ''}${hairState.crown_dy.toFixed(2)}m`;
-  applyHairMeshMorph();
+  hairState.heightScale = parseFloat(e.target.value);
+  $('valHairHeight').textContent = `${hairState.heightScale.toFixed(2)}×`;
+  updateHairShellTransform();
 });
 $('rngHairWidth').addEventListener('input', (e) => {
-  hairState.width_scale = parseFloat(e.target.value);
-  $('valHairWidth').textContent = `${hairState.width_scale.toFixed(2)}×`;
-  applyHairMeshMorph();
+  hairState.widthScale = parseFloat(e.target.value);
+  $('valHairWidth').textContent = `${hairState.widthScale.toFixed(2)}×`;
+  updateHairShellTransform();
 });
 $('rngHairLength').addEventListener('input', (e) => {
-  hairState.back_length = parseFloat(e.target.value);
-  $('valHairLength').textContent = hairState.back_length.toFixed(2);
-  applyHairMeshMorph();
+  hairState.lengthDrop = parseFloat(e.target.value);
+  $('valHairLength').textContent = `${hairState.lengthDrop.toFixed(2)}m`;
+  updateHairShellTransform();
 });
 $('btnResetHair').addEventListener('click', () => {
-  hairState.crown_dy = 0.0;
-  hairState.width_scale = 1.0;
-  hairState.back_length = 0.0;
-  hairState.back_volume_dz = 0.0;
+  hairState.heightScale = 1.0;
+  hairState.widthScale = 1.0;
+  hairState.lengthDrop = 0.0;
   syncHairSliders();
-  applyHairMeshMorph();
+  updateHairShellTransform();
 });
 
 // PSX Renderer Controls
@@ -1005,6 +1043,18 @@ $('btnExportGlb').addEventListener('click', () => {
     savedMats.push(mesh.material);
     mesh.material = exportMat;
   }
+  let savedHairMat = null;
+  let exportHairMat = null;
+  if (hairShellMesh && hairShellMesh.visible) {
+    savedHairMat = hairShellMesh.material;
+    exportHairMat = new THREE.MeshStandardMaterial({
+      map: hairShellTexture,
+      roughness: 0.92,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    hairShellMesh.material = exportHairMat;
+  }
 
   const exporter = new GLTFExporter();
   exporter.parse(
@@ -1014,7 +1064,9 @@ $('btnExportGlb').addEventListener('click', () => {
       rigMeshes.forEach((mesh, i) => {
         mesh.material = savedMats[i];
       });
+      if (hairShellMesh && savedHairMat) hairShellMesh.material = savedHairMat;
       exportMat.dispose();
+      if (exportHairMat) exportHairMat.dispose();
       rigRoot.rotation.y = prevRotY;
       state.animMode = prevAnim;
 
@@ -1026,7 +1078,9 @@ $('btnExportGlb').addEventListener('click', () => {
       rigMeshes.forEach((mesh, i) => {
         mesh.material = savedMats[i];
       });
+      if (hairShellMesh && savedHairMat) hairShellMesh.material = savedHairMat;
       exportMat.dispose();
+      if (exportHairMat) exportHairMat.dispose();
       rigRoot.rotation.y = prevRotY;
       state.animMode = prevAnim;
       console.error(err);
