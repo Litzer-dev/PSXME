@@ -37,7 +37,7 @@ def _get_hair_segmenter():
         if not HAIR_MODEL_PATH.exists():
             urllib.request.urlretrieve(HAIR_MODEL_URL, HAIR_MODEL_PATH)
         opts = vision.ImageSegmenterOptions(
-            base_options=mp_python.BaseOptions(model_asset_path=str(HAIR_MODEL_PATH)),
+            base_options=mp_python.BaseOptions(model_asset_buffer=HAIR_MODEL_PATH.read_bytes()),
             output_category_mask=False,
             output_confidence_masks=True,
         )
