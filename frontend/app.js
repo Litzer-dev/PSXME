@@ -92,6 +92,115 @@ let rigMeshes = [];
 let bonesByName = {};
 let boneRestQuats = {};
 let currentTexture = null;
+let rigNormScale = 1.0;
+
+const hairState = {
+  crown_dy: 0.0,
+  width_scale: 1.0,
+  back_length: 0.0,
+  back_volume_dz: 0.0,
+};
+
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function applyHairMeshMorph() {
+  if (!rigMeshes.length) return;
+  const crownDy = hairState.crown_dy;
+  const widthScale = hairState.width_scale;
+  const backLen = hairState.back_length;
+  const backVol = hairState.back_volume_dz;
+
+  for (const mesh of rigMeshes) {
+    const rest = mesh.userData.restPos;
+    const worldRest = mesh.userData.worldRestPos;
+    const invScale = mesh.userData.invWorldScale || 1.0;
+    if (!rest || !worldRest) continue;
+
+    const posAttr = mesh.geometry.attributes.position;
+    const arr = posAttr.array;
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const i3 = i * 3;
+      const wx = worldRest[i3];
+      const wy = worldRest[i3 + 1];
+      const wz = worldRest[i3 + 2];
+
+      let dx = 0;
+      let dy = 0;
+      let dz = 0;
+
+      // Only deform vertices in the head/hair region (wy >= 1.43m)
+      if (wy >= 1.43) {
+        // Protect core facial features (eyes, nose, mouth) from geometry distortion
+        const faceFront = smoothstep(0.025, 0.055, wz);
+        const faceHeight = 1.0 - smoothstep(1.605, 1.655, wy);
+        const faceCenter = 1.0 - smoothstep(0.055, 0.085, Math.abs(wx));
+        const faceProtect = faceFront * faceHeight * faceCenter;
+        const hairAllow = 1.0 - faceProtect;
+
+        if (hairAllow > 0.001) {
+          // 1. Crown / top hair height
+          const crownW = smoothstep(1.58, 1.71, wy) * hairAllow;
+          dy += crownDy * crownW;
+
+          // 2. Hair volume / width around temples, sides & upper crown
+          const sideY = smoothstep(1.48, 1.59, wy);
+          const sideX = smoothstep(0.02, 0.075, Math.abs(wx));
+          const sideW = sideY * hairAllow;
+          dx += wx * (widthScale - 1.0) * sideW;
+          // Slightly puff front-upper hairline & back depth proportionally to volume
+          if (wz < 0.01) {
+            dz += wz * (widthScale - 1.0) * 0.65 * sideW;
+          } else if (wy > 1.63) {
+            dz += wz * (widthScale - 1.0) * 0.45 * crownW;
+          }
+
+          // 3. Back hair depth / fullness
+          const backW = smoothstep(0.0, -0.045, wz) * smoothstep(1.46, 1.60, wy) * hairAllow;
+          dz += backVol * backW;
+
+          // 4. Long hair extension (pulls lower back & side hair downward & slightly outward over neck/shoulders)
+          if (backLen > 0.005) {
+            const lowerBack =
+              smoothstep(0.02, -0.025, wz) *
+              (1.0 - smoothstep(1.57, 1.66, wy)) *
+              smoothstep(1.43, 1.48, wy) *
+              hairAllow;
+            const sideLong =
+              sideX *
+              (1.0 - smoothstep(1.56, 1.64, wy)) *
+              smoothstep(1.45, 1.50, wy) *
+              hairAllow *
+              0.55;
+            const longW = Math.min(1.0, lowerBack + sideLong);
+            dy -= backLen * 0.145 * longW;
+            dx += Math.sign(wx) * backLen * 0.028 * longW;
+            dz -= backLen * 0.025 * lowerBack;
+          }
+        }
+      }
+
+      arr[i3] = rest[i3] + dx * invScale;
+      arr[i3 + 1] = rest[i3 + 1] + dy * invScale;
+      arr[i3 + 2] = rest[i3 + 2] + dz * invScale;
+    }
+
+    posAttr.needsUpdate = true;
+    mesh.geometry.computeVertexNormals();
+  }
+}
+
+function syncHairSliders() {
+  $('rngHairHeight').value = hairState.crown_dy.toFixed(3);
+  $('valHairHeight').textContent = `${hairState.crown_dy >= 0 ? '+' : ''}${hairState.crown_dy.toFixed(2)}m`;
+  $('rngHairWidth').value = hairState.width_scale.toFixed(2);
+  $('valHairWidth').textContent = `${hairState.width_scale.toFixed(2)}×`;
+  $('rngHairLength').value = hairState.back_length.toFixed(2);
+  $('valHairLength').textContent = hairState.back_length.toFixed(2);
+}
 
 function createPSXMaterial(mapTexture) {
   const mat = new THREE.MeshLambertMaterial({
@@ -329,6 +438,7 @@ async function initRig() {
       const rawBox = new THREE.Box3().setFromObject(obj);
       const rawSize = rawBox.getSize(new THREE.Vector3());
       const normScale = rawSize.y > 0.001 ? 1.73 / rawSize.y : 1.0;
+      rigNormScale = normScale;
       obj.scale.setScalar(normScale);
 
       obj.updateMatrixWorld(true);
@@ -340,6 +450,7 @@ async function initRig() {
       rigRoot.name = 'PSXME_Character';
       rigRoot.add(obj);
       scene.add(rigRoot);
+      rigRoot.updateMatrixWorld(true);
 
       rigMeshes = [];
       bonesByName = {};
@@ -352,6 +463,23 @@ async function initRig() {
         }
         if (child.isMesh) {
           child.material = createPSXMaterial(currentTexture || defaultTex);
+          // Cache rest local & normalized world positions for live 3D hair mesh sculpting
+          const posAttr = child.geometry.attributes.position;
+          child.userData.restPos = new Float32Array(posAttr.array);
+          const worldRest = new Float32Array(posAttr.array.length);
+          const tmpV = new THREE.Vector3();
+          const matW = child.matrixWorld;
+          for (let i = 0; i < posAttr.count; i++) {
+            tmpV.fromBufferAttribute(posAttr, i).applyMatrix4(matW);
+            worldRest[i * 3] = tmpV.x;
+            worldRest[i * 3 + 1] = tmpV.y;
+            worldRest[i * 3 + 2] = tmpV.z;
+          }
+          child.userData.worldRestPos = worldRest;
+          // Measure local-to-world scale so world meter deltas convert back to local geometry space
+          const ws = new THREE.Vector3();
+          child.getWorldScale(ws);
+          child.userData.invWorldScale = ws.y > 1e-5 ? 1.0 / ws.y : 1.0;
           rigMeshes.push(child);
         }
       });
@@ -678,6 +806,27 @@ async function bakeTextureNow() {
     atlasMode.textContent = `${payload.style.tex_res}px · ${payload.style.color_bits}b`;
     applyTextureToRig(blob);
     setStatus(`Baked PSX texture in ${ms}ms`);
+
+    // Auto-sculpt 3D hair mesh to match user's real hair silhouette if enabled
+    if ($('chkAutoHair').checked) {
+      fetch('/api/hair/fit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((hp) => {
+          if (hp && hp.detected) {
+            hairState.crown_dy = hp.crown_dy;
+            hairState.width_scale = hp.width_scale;
+            hairState.back_length = hp.back_length;
+            hairState.back_volume_dz = hp.back_volume_dz;
+            syncHairSliders();
+            applyHairMeshMorph();
+          }
+        })
+        .catch(() => {});
+    }
   } catch (err) {
     console.error(err);
     setStatus(`Bake error: ${err.message}`);
@@ -755,6 +904,31 @@ $('rngEdgeInset').addEventListener('change', () => scheduleBake(50));
 for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
   $(selId).addEventListener('change', () => scheduleBake(40));
 }
+
+// 3D Hair Mesh Sculpt Controls
+$('rngHairHeight').addEventListener('input', (e) => {
+  hairState.crown_dy = parseFloat(e.target.value);
+  $('valHairHeight').textContent = `${hairState.crown_dy >= 0 ? '+' : ''}${hairState.crown_dy.toFixed(2)}m`;
+  applyHairMeshMorph();
+});
+$('rngHairWidth').addEventListener('input', (e) => {
+  hairState.width_scale = parseFloat(e.target.value);
+  $('valHairWidth').textContent = `${hairState.width_scale.toFixed(2)}×`;
+  applyHairMeshMorph();
+});
+$('rngHairLength').addEventListener('input', (e) => {
+  hairState.back_length = parseFloat(e.target.value);
+  $('valHairLength').textContent = hairState.back_length.toFixed(2);
+  applyHairMeshMorph();
+});
+$('btnResetHair').addEventListener('click', () => {
+  hairState.crown_dy = 0.0;
+  hairState.width_scale = 1.0;
+  hairState.back_length = 0.0;
+  hairState.back_volume_dz = 0.0;
+  syncHairSliders();
+  applyHairMeshMorph();
+});
 
 // PSX Renderer Controls
 $('selRenderRes').addEventListener('change', updateViewportResolution);
@@ -966,17 +1140,42 @@ function setBoothSide(side) {
   document.querySelectorAll('[data-booth-side]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.boothSide === side);
   });
+
+  // Update checklist labels for body vs close-up face mode
+  const isFace = side === 'face';
+  const labels = isFace
+    ? {
+        full_body: 'Face centered in oval',
+        facing: 'Looking straight ahead',
+        pose: 'Head level',
+        quality: 'Sharpness & lighting',
+        stillness: 'Holding still',
+      }
+    : {
+        full_body: 'Full body in silhouette',
+        facing: 'Facing direction',
+        pose: 'Level shoulders & A-pose',
+        quality: 'Sharpness & lighting',
+        stillness: 'Holding still',
+      };
+  for (const [k, text] of Object.entries(labels)) {
+    const li = document.querySelector(`[data-check="${k}"]`);
+    if (li) {
+      li.textContent = text;
+      li.classList.remove('is-pass');
+    }
+  }
 }
 
 document.querySelectorAll('[data-booth-side]').forEach((btn) => {
   btn.addEventListener('click', () => setBoothSide(btn.dataset.boothSide));
 });
 
-async function openBooth() {
+async function openBooth(initialSide = 'front') {
   boothModal.hidden = false;
   booth.open = true;
   booth.capturedSides.clear();
-  setBoothSide('front');
+  setBoothSide(initialSide);
   boothGuidance.textContent = 'Requesting camera access...';
   boothGuidance.classList.remove('is-ready');
 
@@ -987,7 +1186,10 @@ async function openBooth() {
     });
     boothVideo.srcObject = booth.stream;
     await boothVideo.play();
-    boothGuidance.textContent = 'Step into frame so your full body fits the outline';
+    boothGuidance.textContent =
+      initialSide === 'face'
+        ? 'Step close so your face fills the oval guide'
+        : 'Step into frame so your full body fits the outline';
     booth.timer = setInterval(pollBoothFrame, 130);
   } catch (err) {
     console.error('Camera error:', err);
@@ -1034,6 +1236,33 @@ function drawBoothOverlay(analysis) {
   } else {
     drawW = oh * vAspect;
     offX = (ow - drawW) * 0.5;
+  }
+
+  // In Face mode, draw a crisp close-up oval guide + face keypoints
+  if (booth.side === 'face') {
+    const cx = offX + drawW * 0.5;
+    const cy = offY + drawH * 0.48;
+    const rx = drawH * 0.22;
+    const ry = drawH * 0.30;
+    const ovalColor = analysis && analysis.ready ? '#39e5b6' : '#42f5c5';
+    boothCtx.save();
+    boothCtx.strokeStyle = ovalColor;
+    boothCtx.lineWidth = 3;
+    boothCtx.setLineDash([8, 6]);
+    boothCtx.beginPath();
+    boothCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    boothCtx.stroke();
+    boothCtx.restore();
+
+    if (analysis && analysis.detected && analysis.keypoints) {
+      boothCtx.fillStyle = analysis.ready ? '#39e5b6' : '#f5b942';
+      for (const kp of analysis.keypoints) {
+        boothCtx.beginPath();
+        boothCtx.arc(offX + (1 - kp.x) * drawW, offY + kp.y * drawH, 5, 0, Math.PI * 2);
+        boothCtx.fill();
+      }
+    }
+    return;
   }
 
   // Draw translucent rig silhouette centered in the video frame
@@ -1109,11 +1338,37 @@ async function captureBoothPhoto() {
   booth.capturedSides.add(side);
 
   // Upload sharpest burst frame & bake in background while booth advances
-  handleBurstUpload(side, burstFiles);
+  if (side === 'face') {
+    const fd = new FormData();
+    fd.append('side', 'face');
+    for (const f of burstFiles) fd.append('files', f, f.name);
+    setStatus('Picking sharpest close-up face & applying to rig...');
+    fetch('/api/camera/burst-upload', { method: 'POST', body: fd })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Face burst failed (${r.status})`))))
+      .then((data) => {
+        state.faceId = data.photo_id;
+        $('dropFace').classList.add('has-photo');
+        $('faceState').textContent = 'AI face scan';
+        if (state.photos.front.id || state.photos.back.id) {
+          return bakeTextureNow();
+        }
+        setStatus('Face scan saved — now capture front & back');
+      })
+      .catch((err) => {
+        console.error(err);
+        setStatus(`Error: ${err.message}`);
+      });
+  } else {
+    handleBurstUpload(side, burstFiles);
+  }
 
   if (side === 'front' && !booth.capturedSides.has('back')) {
     setBoothSide('back');
     boothGuidance.textContent = 'Front captured! Turn around for your back photo...';
+    boothGuidance.classList.remove('is-ready');
+  } else if (side === 'back' && !booth.capturedSides.has('face')) {
+    setBoothSide('face');
+    boothGuidance.textContent = 'Back captured! Step close for your HD face scan...';
     boothGuidance.classList.remove('is-ready');
   } else {
     closeBooth();
@@ -1192,7 +1447,8 @@ async function pollBoothFrame() {
   }
 }
 
-$('btnOpenBooth').addEventListener('click', openBooth);
+$('btnOpenBooth').addEventListener('click', () => openBooth('front'));
+$('btnFaceCam').addEventListener('click', () => openBooth('face'));
 $('btnCloseBooth').addEventListener('click', closeBooth);
 $('btnManualSnap').addEventListener('click', captureBoothPhoto);
 

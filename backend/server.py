@@ -17,6 +17,7 @@ from PIL import Image
 from pydantic import BaseModel
 
 from .fbx_mesh import load_rig_mesh
+from .hair_sculpt import estimate_hair_profile
 from .photo_prep import (
     DEFAULT_CUTOUT_MODEL,
     AlignParams,
@@ -26,7 +27,7 @@ from .photo_prep import (
     load_and_segment_photo,
     render_aligned_canvas,
 )
-from .pose_tracker import analyze_camera_frame, pick_sharpest_frame
+from .pose_tracker import analyze_camera_frame, analyze_face_frame, pick_sharpest_frame
 from .psx_baker import PSXStyleParams, bake_psx_texture
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -192,14 +193,31 @@ async def burst_upload_photo(
     cutout_model: str = Form(DEFAULT_CUTOUT_MODEL),
     files: list[UploadFile] = File(...),
 ):
-    if side not in ("front", "back"):
-        raise HTTPException(status_code=400, detail="side must be 'front' or 'back'")
+    if side not in ("front", "back", "face"):
+        raise HTTPException(status_code=400, detail="side must be 'front', 'back', or 'face'")
     frames_bytes = [await f.read() for f in files]
     frames_bytes = [b for b in frames_bytes if b]
     if not frames_bytes:
         raise HTTPException(status_code=400, detail="No burst frames provided")
 
     best_bytes, sharpness = pick_sharpest_frame(frames_bytes)
+    if side == "face":
+        rgba = load_and_crop_face_closeup(best_bytes)
+        if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
+            PHOTO_STORE.pop(next(iter(PHOTO_STORE)), None)
+        photo_id = uuid.uuid4().hex[:12]
+        PHOTO_STORE[photo_id] = {"rgba": rgba, "landmarks": {}}
+        return {
+            "photo_id": photo_id,
+            "side": "face",
+            "width": int(rgba.shape[1]),
+            "height": int(rgba.shape[0]),
+            "pose_detected": True,
+            "preview_url": f"/api/photo/{photo_id}/preview",
+            "burst_count": len(frames_bytes),
+            "sharpness": round(sharpness, 1),
+        }
+
     result = _store_and_align_photo(best_bytes, side, remove_bg, cutout_model)
     result["burst_count"] = len(frames_bytes)
     result["sharpness"] = round(sharpness, 1)
@@ -281,19 +299,61 @@ def bake_texture(req: BakeRequest):
     )
 
 
+@app.post("/api/hair/fit")
+def fit_hair_mesh(req: BakeRequest):
+    front_entry = PHOTO_STORE.get(req.front_id) if req.front_id else None
+    back_entry = PHOTO_STORE.get(req.back_id) if req.back_id else None
+
+    front_canvas = None
+    if front_entry is not None:
+        front_canvas = render_aligned_canvas(
+            front_entry["rgba"],
+            AlignParams(
+                scale=req.front_align.scale,
+                offset_x=req.front_align.offset_x,
+                offset_y=req.front_align.offset_y,
+                stretch_x=req.front_align.stretch_x,
+                flip_x=req.front_align.flip_x,
+                pose_warp=req.front_align.pose_warp,
+            ),
+            landmarks=front_entry["landmarks"],
+            is_back=False,
+        )
+
+    back_canvas = None
+    if back_entry is not None:
+        back_canvas = render_aligned_canvas(
+            back_entry["rgba"],
+            AlignParams(
+                scale=req.back_align.scale,
+                offset_x=req.back_align.offset_x,
+                offset_y=req.back_align.offset_y,
+                stretch_x=req.back_align.stretch_x,
+                flip_x=req.back_align.flip_x,
+                pose_warp=req.back_align.pose_warp,
+            ),
+            landmarks=back_entry["landmarks"],
+            is_back=True,
+        )
+
+    return estimate_hair_profile(front_canvas, back_canvas)
+
+
 @app.post("/api/camera/analyze")
 async def camera_analyze(
     target_side: str = Form("front"),
     session_id: str = Form("default"),
     file: UploadFile = File(...),
 ):
-    if target_side not in ("front", "back"):
-        raise HTTPException(status_code=400, detail="target_side must be 'front' or 'back'")
+    if target_side not in ("front", "back", "face"):
+        raise HTTPException(status_code=400, detail="target_side must be 'front', 'back', or 'face'")
     raw = await file.read()
     arr = np.frombuffer(raw, dtype=np.uint8)
     frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if frame is None:
         raise HTTPException(status_code=400, detail="Could not decode camera frame")
+    if target_side == "face":
+        return analyze_face_frame(frame, session_id=session_id)
     return analyze_camera_frame(frame, target_side=target_side, session_id=session_id)
 
 

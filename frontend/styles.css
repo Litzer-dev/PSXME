@@ -535,6 +535,17 @@ input[type="range"] {
   border-color: var(--accent-dim);
 }
 
+.face-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.booth-step-tabs-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
 /* AI Camera Auto-Capture Modal */
 .booth-modal {
   position: fixed;

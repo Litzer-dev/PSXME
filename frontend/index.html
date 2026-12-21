@@ -52,14 +52,17 @@
       </div>
 
       <button id="btnOpenBooth" class="btn btn-secondary btn-booth" type="button">
-        AI Camera Auto-Capture (Front + Back)
+        AI Camera Auto-Capture (Front + Back + Face)
       </button>
 
-      <label class="dropzone" id="dropFace" for="inputFace">
-        <input type="file" id="inputFace" accept="image/*" hidden />
-        <span class="drop-title">Close-up face photo (optional HD detail)</span>
-        <span class="drop-state" id="faceState">Drop selfie for sharper face</span>
-      </label>
+      <div class="face-row">
+        <label class="dropzone" id="dropFace" for="inputFace">
+          <input type="file" id="inputFace" accept="image/*" hidden />
+          <span class="drop-title">Close-up face</span>
+          <span class="drop-state" id="faceState">Drop selfie</span>
+        </label>
+        <button id="btnFaceCam" class="btn btn-ghost" type="button">AI Face Scan</button>
+      </div>
 
       <div class="control-row">
         <label for="selCutoutModel">Cutout AI model</label>
@@ -224,6 +227,32 @@
       </div>
 
       <div class="group-block">
+        <h3>3D hair mesh adaptation</h3>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="chkAutoHair" checked />
+          <span>Auto-sculpt hair mesh from photos</span>
+        </label>
+
+        <div class="control-row">
+          <label for="rngHairHeight">Hair height <output id="valHairHeight">0.00m</output></label>
+          <input type="range" id="rngHairHeight" min="-0.05" max="0.10" step="0.005" value="0.00" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngHairWidth">Hair volume / width <output id="valHairWidth">1.00×</output></label>
+          <input type="range" id="rngHairWidth" min="0.80" max="1.45" step="0.02" value="1.00" />
+        </div>
+
+        <div class="control-row">
+          <label for="rngHairLength">Hair length (back/sides) <output id="valHairLength">0.00</output></label>
+          <input type="range" id="rngHairLength" min="0.00" max="1.00" step="0.05" value="0.00" />
+        </div>
+
+        <button id="btnResetHair" class="btn btn-ghost" type="button">Reset hair mesh</button>
+      </div>
+
+      <div class="group-block">
         <h3>PSX hardware renderer</h3>
 
         <div class="control-row">
@@ -284,9 +313,10 @@
         </div>
 
         <div class="booth-sidebar">
-          <div class="booth-step-tabs">
+          <div class="booth-step-tabs booth-step-tabs-3">
             <button class="tab-btn is-active" data-booth-side="front" type="button">1. Front</button>
             <button class="tab-btn" data-booth-side="back" type="button">2. Back</button>
+            <button class="tab-btn" data-booth-side="face" type="button">3. Face</button>
           </div>
 
           <div class="booth-guidance" id="boothGuidance">Starting camera...</div>

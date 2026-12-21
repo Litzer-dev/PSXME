@@ -52,7 +52,9 @@ SKELETON_EDGES = [
 ]
 
 _POSE_DETECTOR = None
+_FACE_DETECTOR = None
 _PREV_LANDMARKS: dict[str, np.ndarray] = {}
+_PREV_FACE_PTS: dict[str, np.ndarray] = {}
 
 
 def _get_pose_detector():
@@ -67,6 +69,153 @@ def _get_pose_detector():
             min_tracking_confidence=0.55,
         )
     return _POSE_DETECTOR
+
+
+def _get_face_detector():
+    global _FACE_DETECTOR
+    if _FACE_DETECTOR is None:
+        _FACE_DETECTOR = mp.solutions.face_detection.FaceDetection(
+            model_selection=0,  # Short-range high-accuracy webcam face model
+            min_detection_confidence=0.55,
+        )
+    return _FACE_DETECTOR
+
+
+def analyze_face_frame(bgr_frame: np.ndarray, session_id: str = "default") -> dict:
+    """Analyze a close-up webcam frame for AI Face Capture (framing, straight gaze, level head, sharpness, stillness)."""
+    rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+    gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+
+    det = _get_face_detector()
+    res = det.process(rgb)
+
+    if not res.detections:
+        _PREV_FACE_PTS.pop(session_id, None)
+        blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        brightness = float(np.mean(gray))
+        return {
+            "detected": False,
+            "ready": False,
+            "score": 0,
+            "guidance": "Step close so your face fills the oval guide",
+            "checks": {
+                "full_body": False,
+                "facing": False,
+                "pose": False,
+                "quality": False,
+                "stillness": False,
+            },
+            "metrics": {
+                "sharpness": round(blur_var, 1),
+                "brightness": round(brightness, 1),
+                "motion": 1.0,
+            },
+            "face_box": None,
+            "keypoints": [],
+        }
+
+    d = res.detections[0]
+    box = d.location_data.relative_bounding_box
+    kps = d.location_data.relative_keypoints
+    # MediaPipe FaceDetection keypoints: 0=right_eye, 1=left_eye, 2=nose_tip, 3=mouth_center, 4=right_ear, 5=left_ear
+    re = (float(kps[0].x), float(kps[0].y))
+    le = (float(kps[1].x), float(kps[1].y))
+    nose = (float(kps[2].x), float(kps[2].y))
+    mouth = (float(kps[3].x), float(kps[3].y))
+
+    cx = float(box.xmin + box.width * 0.5)
+    cy = float(box.ymin + box.height * 0.5)
+    fh = float(box.height)
+    fw = float(box.width)
+
+    # 1. Framing (close-up size & centered)
+    good_size = 0.28 <= fh <= 0.78
+    centered = (0.34 <= cx <= 0.66) and (0.24 <= cy <= 0.72)
+    framing_ok = good_size and centered
+
+    # 2. Straight-ahead gaze (nose horizontally centered between eyes)
+    eye_dx = max(abs(le[0] - re[0]), 1e-4)
+    min_eye_x = min(le[0], re[0])
+    nose_ratio = (nose[0] - min_eye_x) / eye_dx
+    facing_ok = 0.32 <= nose_ratio <= 0.68
+
+    # 3. Level head (eyes horizontal)
+    level_ok = abs(le[1] - re[1]) <= 0.045
+
+    # 4. Sharpness & lighting on the face region
+    x0 = int(np.clip(box.xmin * w, 0, w - 2))
+    y0 = int(np.clip(box.ymin * h, 0, h - 2))
+    x1 = int(np.clip((box.xmin + box.width) * w, x0 + 2, w))
+    y1 = int(np.clip((box.ymin + box.height) * h, y0 + 2, h))
+    face_gray = gray[y0:y1, x0:x1]
+    blur_var = float(cv2.Laplacian(face_gray, cv2.CV_64F).var())
+    brightness = float(np.mean(face_gray))
+    sharp_ok = blur_var >= 28.0
+    light_ok = 48.0 <= brightness <= 232.0
+    quality_ok = sharp_ok and light_ok
+
+    # 5. Stillness
+    cur_vec = np.array([re, le, nose, mouth], dtype=np.float32)
+    prev_vec = _PREV_FACE_PTS.get(session_id)
+    if prev_vec is not None and prev_vec.shape == cur_vec.shape:
+        motion = float(np.mean(np.linalg.norm(cur_vec - prev_vec, axis=1)))
+    else:
+        motion = 0.04
+    _PREV_FACE_PTS[session_id] = cur_vec
+    still_ok = motion <= 0.012
+
+    checks = {
+        "full_body": framing_ok,
+        "facing": facing_ok,
+        "pose": level_ok,
+        "quality": quality_ok,
+        "stillness": still_ok,
+    }
+    score = int(round(100 * sum(checks.values()) / len(checks)))
+    ready = all(checks.values())
+
+    if not good_size:
+        guidance = "Move closer so your face fills the oval" if fh < 0.28 else "Move slightly back from camera"
+    elif not centered:
+        guidance = "Center your face inside the oval guide"
+    elif not facing_ok:
+        guidance = "Look straight ahead into the camera"
+    elif not level_ok:
+        guidance = "Keep your head level"
+    elif not light_ok:
+        guidance = "Face a light source for clearer detail" if brightness < 48 else "Reduce harsh glare on face"
+    elif not sharp_ok:
+        guidance = "Hold steady so camera focuses"
+    elif not still_ok:
+        guidance = "Hold still..."
+    else:
+        guidance = "Perfect face lock! Capturing..."
+
+    return {
+        "detected": True,
+        "ready": ready,
+        "score": score,
+        "guidance": guidance,
+        "checks": checks,
+        "metrics": {
+            "sharpness": round(blur_var, 1),
+            "brightness": round(brightness, 1),
+            "motion": round(motion, 4),
+        },
+        "face_box": {
+            "x": round(float(box.xmin), 4),
+            "y": round(float(box.ymin), 4),
+            "w": round(fw, 4),
+            "h": round(fh, 4),
+        },
+        "keypoints": [
+            {"x": round(re[0], 4), "y": round(re[1], 4)},
+            {"x": round(le[0], 4), "y": round(le[1], 4)},
+            {"x": round(nose[0], 4), "y": round(nose[1], 4)},
+            {"x": round(mouth[0], 4), "y": round(mouth[1], 4)},
+        ],
+    }
 
 
 def pick_sharpest_frame(frames_bytes: list[bytes]) -> tuple[bytes, float]:
