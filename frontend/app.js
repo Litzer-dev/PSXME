@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { MixamoRetargeter } from '/static/mixamo_retarget.js';
 
 // ---------- State ----------
 const state = {
@@ -77,10 +78,21 @@ const rimLight = new THREE.DirectionalLight(0x52c8ff, 0.35);
 rimLight.position.set(-2.0, 1.6, -2.2);
 scene.add(rimLight);
 
-// Subtle retro grid floor
-const gridHelper = new THREE.GridHelper(4.0, 16, 0x39e5b6, 0x232a38);
+// Subtle retro grid floor (expands in Play WASD mode)
+const gridHelper = new THREE.GridHelper(16.0, 32, 0x39e5b6, 0x232a38);
 gridHelper.position.y = 0;
 scene.add(gridHelper);
+
+const mixamo = new MixamoRetargeter();
+const playCtrl = {
+  active: false,
+  keys: new Set(),
+  pos: new THREE.Vector3(0, 0, 0),
+  yaw: 0,
+  velY: 0,
+  onGround: true,
+  jumpTimer: 0,
+};
 
 // PSX Shader Uniforms (shared across materials)
 const psxUniforms = {
@@ -387,57 +399,165 @@ function applyBoneEulerDelta(name, rx, ry, rz) {
   bone.quaternion.copy(rest).multiply(qDelta);
 }
 
-function updateAnimation(t) {
+function updateAnimation(dt, t) {
   if (!rigRoot) return;
-  resetBonesToRest();
+
+  // Live Playable WASD Third-Person Mode
+  if (playCtrl.active) {
+    updatePlayController(dt);
+    if (mixamo.ready) {
+      mixamo.update(dt, rigRoot);
+    }
+    return;
+  }
+
+  if (state.animMode === 'apose') {
+    rigRoot.rotation.y = 0;
+    resetBonesToRest();
+    if (mixamo.dstPelvis) mixamo.dstPelvis.position.copy(mixamo.dstPelvisRestPos);
+    return;
+  }
 
   if (state.animMode === 'turntable') {
     rigRoot.rotation.y = t * 0.85;
-    applyBoneEulerDelta('chest', Math.sin(t * 2.0) * 0.025, 0, 0);
+    if (mixamo.ready) {
+      mixamo.play('idle', 0.2);
+      mixamo.update(dt, rigRoot);
+    }
     return;
   }
 
   rigRoot.rotation.y = 0;
 
-  if (state.animMode === 'apose') {
+  // Use real Mixamo Locomotion Pack animations when loaded
+  if (mixamo.ready) {
+    mixamo.play(state.animMode, 0.16);
+    mixamo.update(dt, rigRoot);
     return;
   }
 
-  if (state.animMode === 'idle') {
-    const breath = Math.sin(t * 2.1);
-    const sway = Math.sin(t * 1.05);
-    applyBoneEulerDelta('spine', breath * 0.02, sway * 0.03, 0);
-    applyBoneEulerDelta('chest', breath * 0.025, 0, 0);
-    applyBoneEulerDelta('head', Math.sin(t * 0.9) * 0.04, Math.sin(t * 0.65) * 0.12, 0);
-    applyBoneEulerDelta('upper_arm_left', 0.04 * breath, 0, -0.05);
-    applyBoneEulerDelta('upper_arm_right', -0.04 * breath, 0, 0.05);
-    return;
+  // Brief fallback while Mixamo clips finish loading
+  resetBonesToRest();
+  const breath = Math.sin(t * 2.1);
+  applyBoneEulerDelta('chest', breath * 0.025, 0, 0);
+}
+
+function updatePlayController(dt) {
+  const stepDt = Math.min(dt, 0.05);
+  const k = playCtrl.keys;
+  const fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+  const right = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+  const sprint = k.has('ShiftLeft') || k.has('ShiftRight');
+
+  // Camera-relative horizontal forward & right basis vectors
+  const camFwd = new THREE.Vector3();
+  camera.getWorldDirection(camFwd);
+  camFwd.y = 0;
+  if (camFwd.lengthSq() < 1e-4) camFwd.set(0, 0, -1);
+  camFwd.normalize();
+  const camRight = new THREE.Vector3().crossVectors(camFwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+  const move = new THREE.Vector3();
+  move.addScaledVector(camFwd, fwd);
+  move.addScaledVector(camRight, right);
+
+  let clipName = 'idle';
+  const speed = sprint ? 3.8 : 1.75;
+
+  if (move.lengthSq() > 0.01) {
+    move.normalize();
+    const dx = move.x * speed * stepDt;
+    const dz = move.z * speed * stepDt;
+    playCtrl.pos.x = Math.max(-7.5, Math.min(7.5, playCtrl.pos.x + dx));
+    playCtrl.pos.z = Math.max(-7.5, Math.min(7.5, playCtrl.pos.z + dz));
+
+    // Smoothly rotate character toward camera forward when strafing, or toward travel direction when running/walking
+    const isPureStrafe = fwd === 0 && right !== 0;
+    const targetYaw = isPureStrafe
+      ? Math.atan2(camFwd.x, camFwd.z)
+      : Math.atan2(move.x, move.z);
+    let diff = targetYaw - playCtrl.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    playCtrl.yaw += diff * Math.min(1, stepDt * 12);
+
+    if (isPureStrafe) {
+      if (right < 0) clipName = sprint ? 'strafe_left_run' : 'strafe_left';
+      else clipName = sprint ? 'strafe_right_run' : 'strafe_right';
+    } else {
+      clipName = sprint ? 'run' : 'walk';
+    }
   }
 
-  if (state.animMode === 'walk') {
-    const w = t * 5.2;
-    const s = Math.sin(w);
-    const c = Math.cos(w);
-    applyBoneEulerDelta('pelvis', 0.04, s * 0.08, c * 0.03);
-    applyBoneEulerDelta('spine', 0.03, -s * 0.07, 0);
-    applyBoneEulerDelta('head', -0.04, -s * 0.04, 0);
+  // Parabolic jump physics
+  if (!playCtrl.onGround) {
+    playCtrl.velY -= 14.5 * stepDt;
+    playCtrl.pos.y += playCtrl.velY * stepDt;
+    if (playCtrl.pos.y <= 0) {
+      playCtrl.pos.y = 0;
+      playCtrl.velY = 0;
+      playCtrl.onGround = true;
+    }
+  }
+  if (playCtrl.jumpTimer > 0) {
+    playCtrl.jumpTimer = Math.max(0, playCtrl.jumpTimer - stepDt);
+    clipName = 'jump';
+  }
 
-    applyBoneEulerDelta('thigh_left', s * 0.42, 0, 0);
-    applyBoneEulerDelta('shin.L', Math.max(0, -c) * 0.55, 0, 0);
-    applyBoneEulerDelta('thigh_right', -s * 0.42, 0, 0);
-    applyBoneEulerDelta('shin.R', Math.max(0, c) * 0.55, 0, 0);
+  // Move rig & follow smoothly with OrbitControls camera
+  const prevPos = rigRoot.position.clone();
+  rigRoot.position.copy(playCtrl.pos);
+  rigRoot.rotation.y = playCtrl.yaw;
 
-    applyBoneEulerDelta('upper_arm_left', -s * 0.34, 0, -0.06);
-    applyBoneEulerDelta('forearm_left', -0.22 - Math.max(0, s) * 0.2, 0, 0);
-    applyBoneEulerDelta('upper_arm_right', s * 0.34, 0, 0.06);
-    applyBoneEulerDelta('forearm_right', -0.22 - Math.max(0, -s) * 0.2, 0, 0);
+  const deltaPos = rigRoot.position.clone().sub(prevPos);
+  camera.position.add(deltaPos);
+  controls.target.set(playCtrl.pos.x, playCtrl.pos.y + 0.95, playCtrl.pos.z);
+
+  if (mixamo.ready) {
+    mixamo.play(clipName, clipName === 'jump' ? 0.08 : 0.14);
+  }
+}
+
+function setPlayMode(enabled) {
+  playCtrl.active = enabled;
+  playCtrl.keys.clear();
+  $('btnPlayMode').classList.toggle('is-active', enabled);
+  $('btnPlayMode').textContent = enabled ? 'Exit WASD' : 'Play WASD';
+  $('hudPlayBanner').hidden = !enabled;
+
+  if (enabled) {
+    playCtrl.pos.set(0, 0, 0);
+    playCtrl.yaw = 0;
+    playCtrl.velY = 0;
+    playCtrl.onGround = true;
+    playCtrl.jumpTimer = 0;
+    if (rigRoot) {
+      rigRoot.position.set(0, 0, 0);
+      rigRoot.rotation.y = 0;
+    }
+    // Classic PS1 third-person behind-shoulder camera
+    camera.position.set(0, 1.95, -3.1);
+    controls.target.set(0, 0.95, 0);
+    controls.update();
+    setStatus('Playable PSX Mode — use WASD, Shift to run, Space to jump');
+  } else {
+    playCtrl.pos.set(0, 0, 0);
+    if (rigRoot) {
+      rigRoot.position.set(0, 0, 0);
+      rigRoot.rotation.y = 0;
+    }
+    camera.position.set(0, 1.02, 2.65);
+    controls.target.set(0, 0.90, 0);
+    controls.update();
+    setStatus('Preview mode');
   }
 }
 
 function animate() {
   requestAnimationFrame(animate);
-  const t = clock.getElapsedTime();
-  updateAnimation(t);
+  const dt = clock.getDelta();
+  const t = clock.elapsedTime;
+  updateAnimation(dt, t);
   controls.update();
   renderer.render(scene, camera);
 }
@@ -526,9 +646,19 @@ async function initRig() {
         }
       });
 
-      setStatus('Rig ready — upload front & back photos');
+      setStatus('Loading Mixamo locomotion pack...');
       updateViewportResolution();
       updatePSXShaderUniforms();
+
+      mixamo
+        .init(bonesByName, rigRoot)
+        .then((clips) => {
+          setStatus(`Rig ready (${clips.length} Mixamo animations) — upload photos or click Play WASD`);
+        })
+        .catch((err) => {
+          console.error('Mixamo init error:', err);
+          setStatus('Rig ready — upload front & back photos');
+        });
     },
     undefined,
     (err) => {
@@ -990,11 +1120,39 @@ $('chkCrt').addEventListener('change', updatePSXShaderUniforms);
 // Animation & Camera Presets
 document.querySelectorAll('[data-anim]').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (playCtrl.active) setPlayMode(false);
     state.animMode = btn.dataset.anim;
     document.querySelectorAll('[data-anim]').forEach((b) =>
       b.classList.toggle('is-active', b === btn)
     );
+    if (mixamo.ready && state.animMode !== 'apose' && state.animMode !== 'turntable') {
+      mixamo.play(state.animMode, 0.14);
+    }
   });
+});
+
+$('btnPlayMode').addEventListener('click', () => setPlayMode(!playCtrl.active));
+
+window.addEventListener('keydown', (e) => {
+  if (!playCtrl.active) return;
+  if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (e.code === 'Escape') {
+    setPlayMode(false);
+    return;
+  }
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    e.preventDefault();
+  }
+  if (e.code === 'Space' && playCtrl.onGround) {
+    playCtrl.onGround = false;
+    playCtrl.velY = 5.4;
+    playCtrl.jumpTimer = 0.72;
+  }
+  playCtrl.keys.add(e.code);
+});
+
+window.addEventListener('keyup', (e) => {
+  playCtrl.keys.delete(e.code);
 });
 
 const camPresets = {

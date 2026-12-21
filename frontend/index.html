@@ -121,17 +121,25 @@
 
         <div class="viewport-hud-top">
           <span class="hud-chip" id="hudRes">240p · PSX</span>
+          <span class="hud-chip hud-play-banner" id="hudPlayBanner" hidden>
+            WASD: Move · Shift: Run · Space: Jump · Drag: Camera · Esc: Exit
+          </span>
           <span class="hud-chip" id="hudRig">498 verts · 952 tris</span>
         </div>
 
         <div class="viewport-hud-bottom">
-          <div class="btn-group" role="group" aria-label="Rig animation">
+          <div class="btn-group" role="group" aria-label="Mixamo animation preview">
             <button class="chip-btn is-active" data-anim="idle">Idle</button>
             <button class="chip-btn" data-anim="walk">Walk</button>
+            <button class="chip-btn" data-anim="run">Run</button>
+            <button class="chip-btn" data-anim="strafe_left">Strafe L</button>
+            <button class="chip-btn" data-anim="strafe_right">Strafe R</button>
+            <button class="chip-btn" data-anim="jump">Jump</button>
             <button class="chip-btn" data-anim="turntable">Turntable</button>
             <button class="chip-btn" data-anim="apose">A-Pose</button>
           </div>
-          <div class="btn-group" role="group" aria-label="Camera preset">
+          <div class="btn-group" role="group" aria-label="Playable mode and camera">
+            <button id="btnPlayMode" class="chip-btn chip-play" type="button">Play WASD</button>
             <button class="chip-btn" data-cam="front">Front</button>
             <button class="chip-btn" data-cam="back">Back</button>
             <button class="chip-btn" data-cam="threequarter">3/4</button>

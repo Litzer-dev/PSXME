@@ -25,7 +25,8 @@ PSXME/
 ├── male_casual.zip          # Original untouched rig archive
 ├── assets/
 │   ├── male_casual.fbx      # Extracted FBX 7400 binary rigged mesh
-│   └── man_tex.png          # Original reference 256×256 UV texture atlas
+│   ├── man_tex.png          # Original reference 256×256 UV texture atlas
+│   └── animations/          # Extracted Mixamo Locomotion Pack FBXs (idle, walking, running, strafes, turns, jump)
 ├── models/
 │   └── hair_segmenter.tflite# Auto-downloaded (~781 KB, gitignored) MediaPipe Hair Segmenter
 ├── backend/
@@ -40,7 +41,8 @@ PSXME/
 └── frontend/
     ├── index.html           # 3-column PSXME Studio Workbench + AI Camera Booth modal
     ├── styles.css           # Token-driven dark studio UI
-    └── app.js               # Three.js PSX shader viewer, bone animations, hair mesh, camera booth, PNG/GLB/GIF exports
+    ├── mixamo_retarget.js   # Real-time Mixamo FBX loader & world-space delta retargeter (T-pose arm calibration)
+    └── app.js               # Three.js PSX shader viewer, Mixamo preview + WASD playable controller, camera booth, exports
 ```
 
 ---
@@ -142,7 +144,10 @@ PSXME/
   - **Affine Texture Mapping** (`vMapUv *= vPsxW` *after* `gl_Position` is projected, divided by `vPsxW` in fragment shader).
   - **`THREE.NearestFilter`** with `generateMipmaps = false`.
 - Selectable internal render resolution (`180p` / `240p` / `360p` / `HD`) upscaled with CSS `image-rendering: pixelated` + toggleable CRT scanlines.
-- Procedural bone animations (`Idle`, `Walk`, `Turntable`, `A-Pose`) & camera presets (`Front`, `Back`, `3/4`, `Face`).
+- **Mixamo Locomotion Retargeting & Playable WASD Mode** (`frontend/mixamo_retarget.js`, `frontend/app.js`):
+  - Loads all 10 Mixamo Locomotion Pack clips from `assets/animations/*.fbx` (`idle`, `walk`, `run`, `strafe_left`, `strafe_right`, `strafe_left_run`, `strafe_right_run`, `jump`, `turn_left`, `turn_right`) onto an invisible Mixamo driver skeleton with horizontal root-motion stripped (`makeClipInPlace`).
+  - Performs **live world-space rotation delta retargeting** (`worldDelta = srcWorldCur * inv(srcWorldRest)`) onto `male_casual.fbx`'s 19 mapped bones with automatic **A-pose → T-pose arm calibration** and scaled vertical pelvis bounce/jump transfer.
+  - Supports 1-click animation preview (`Idle`, `Walk`, `Run`, `Strafe L`, `Strafe R`, `Jump`, `Turntable`, `A-Pose`) AND **Play WASD** third-person playable mode (`WASD` / Arrows move relative to camera, `Shift` sprint, `Space` parabolic jump, mouse drag orbit, `Esc` exit).
 - **Exports**:
   - `man_tex.png` (baked 256×256 PSX texture)
   - `psxme_character.glb` (rigged `SkinnedMesh` + skeleton + baked PSX texture + optional AI hair mesh via `GLTFExporter`)
@@ -201,3 +206,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `e8f3906` / `5306f08` / `cbe2fc2` / `f21f4bb` — Added FaceMesh side-profile scanning, Reinhard LAB color matching, dark-fabric dither tapering, and kept natural full-body front face.
 - `d66ed7b` / `13c06b6` / `c392ca9` — Added MediaPipe Hair Segmenter (`model_asset_buffer`), replaced dome shell with tapered PSX hair styles, added cross-platform GPU acceleration (`hardware.py` + DirectML/CUDA/ROCm/Metal).
 - `ed7b3f0` — Calibrated exact 3D eye, nose, mouth, and ear coordinates directly from `male_casual.fbx` + `man_tex.png`.
+- `99f2152` — Added `ARCHITECTURE.md` as the single source of truth for PSXME.
+- Latest — Integrated Mixamo Locomotion Pack (`assets/animations/*.fbx`) with real-time world-space delta retargeting (`mixamo_retarget.js`), animation preview buttons, and live third-person **Play WASD** controller.

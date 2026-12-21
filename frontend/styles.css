@@ -422,6 +422,27 @@ body {
   font-weight: 600;
 }
 
+.chip-play {
+  border: 1px solid var(--accent-dim);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chip-play.is-active {
+  background: var(--signal-amber);
+  border-color: var(--signal-amber);
+  color: var(--accent-ink);
+}
+
+.hud-play-banner {
+  border-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+.hud-play-banner[hidden] {
+  display: none;
+}
+
 /* Form controls */
 .control-row {
   display: flex;
