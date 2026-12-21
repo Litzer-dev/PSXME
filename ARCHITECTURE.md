@@ -208,4 +208,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `ed7b3f0` — Calibrated exact 3D eye, nose, mouth, and ear coordinates directly from `male_casual.fbx` + `man_tex.png`.
 - `99f2152` — Added `ARCHITECTURE.md` as the single source of truth for PSXME.
 - `2a73db4` — Integrated Mixamo Locomotion Pack (`assets/animations/*.fbx`) with real-time world-space delta retargeting (`mixamo_retarget.js`), animation preview buttons, and live third-person **Play WASD** controller.
-- Latest — Included `hand_left`/`hand_right` in A-pose → T-pose rest calibration so wrists align naturally with forearms during Mixamo playback.
+- `0b624d1` — Included `hand_left`/`hand_right` in A-pose → T-pose rest calibration so wrists align naturally with forearms during Mixamo playback.
+- Latest — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.

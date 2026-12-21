@@ -44,7 +44,7 @@ const BONE_MAP = [
 ];
 
 function normBoneName(name) {
-  return String(name || '').replace(/[:_\s]/g, '').toLowerCase();
+  return String(name || '').replace(/[:_.\s]/g, '').toLowerCase();
 }
 
 /**
@@ -116,16 +116,23 @@ export class MixamoRetargeter {
       }
     });
 
+    // Map destination male_casual.fbx bones by normalized name (handles FBXLoader stripping dots: shin.L -> shinL)
+    const dstByNorm = {};
+    for (const [rawName, bone] of Object.entries(dstBonesByName)) {
+      dstByNorm[normBoneName(rawName)] = bone;
+    }
+
     // Compute world-space rest pose quaternions for both skeletons
     dstRoot.updateMatrixWorld(true);
 
     // Measure male_casual.fbx A-pose arm downward angles so Mixamo T-pose deltas align cleanly
-    const armTPoseFix = this._computeArmTPoseCorrections(dstBonesByName);
+    const armTPoseFix = this._computeArmTPoseCorrections(dstByNorm);
 
     this.pairs = [];
     for (const [srcKey, dstName] of BONE_MAP) {
+      const dstKey = normBoneName(dstName);
       const srcBone = srcByNorm[srcKey];
-      const dstBone = dstBonesByName[dstName];
+      const dstBone = dstByNorm[dstKey];
       if (!srcBone || !dstBone) continue;
 
       const srcWorldRest = new THREE.Quaternion();
@@ -135,8 +142,8 @@ export class MixamoRetargeter {
       dstBone.getWorldQuaternion(dstWorldRest);
 
       // Pre-align A-pose arms to T-pose rest orientation so Mixamo arm deltas land naturally at sides
-      if (armTPoseFix[dstName]) {
-        dstWorldRest.premultiply(armTPoseFix[dstName]);
+      if (armTPoseFix[dstKey]) {
+        dstWorldRest.premultiply(armTPoseFix[dstKey]);
       }
 
       this.pairs.push({
@@ -207,8 +214,8 @@ export class MixamoRetargeter {
       if (handName) fixes[handName] = qFix.clone();
     };
     // Mixamo T-pose: LeftArm points +X (character's left), RightArm points -X (character's right)
-    alignLimbToAxis('upper_arm_left', 'forearm_left', 'hand_left', new THREE.Vector3(1, 0, 0));
-    alignLimbToAxis('upper_arm_right', 'forearm_right', 'hand_right', new THREE.Vector3(-1, 0, 0));
+    alignLimbToAxis('upperarmleft', 'forearmleft', 'handleft', new THREE.Vector3(1, 0, 0));
+    alignLimbToAxis('upperarmright', 'forearmright', 'handright', new THREE.Vector3(-1, 0, 0));
     return fixes;
   }
 
