@@ -1,4 +1,4 @@
-"""Photo preprocessing: background removal (rembg) and automatic rig alignment."""
+"""High-accuracy photo cutout (BiRefNet/ISNet/U2Net), MediaPipe Heavy pose alignment, and TPS body warp."""
 
 from __future__ import annotations
 
@@ -6,38 +6,136 @@ import io
 from dataclasses import dataclass
 
 import cv2
+import mediapipe as mp
 import numpy as np
 from PIL import Image, ImageOps
+from scipy.interpolate import RBFInterpolator
 
-from .fbx_mesh import CANVAS_H, CANVAS_W
+from .fbx_mesh import CANVAS_H, CANVAS_W, world_to_canvas
 
-_REMBG_SESSION = None
+# Supported local rembg models ordered by quality/speed
+CUTOUT_MODELS = {
+    "birefnet-portrait": "birefnet-portrait",
+    "isnet-general-use": "isnet-general-use",
+    "u2net_human_seg": "u2net_human_seg",
+    "u2netp": "u2netp",
+}
+DEFAULT_CUTOUT_MODEL = "birefnet-portrait"
+
+_REMBG_SESSIONS: dict[str, object] = {}
+_STATIC_POSE_HEAVY = None
+
+# MediaPipe landmark indices used for pose-guided alignment & body warp
+LM_NOSE = 0
+LM_L_SHOULDER = 11
+LM_R_SHOULDER = 12
+LM_L_ELBOW = 13
+LM_R_ELBOW = 14
+LM_L_WRIST = 15
+LM_R_WRIST = 16
+LM_L_HIP = 23
+LM_R_HIP = 24
+LM_L_KNEE = 25
+LM_R_KNEE = 26
+LM_L_ANKLE = 27
+LM_R_ANKLE = 28
+
+# Exact anatomical anchor positions of male_casual.fbx in world (X, Y) meters
+# In world space (+Z front, +Y up): anatomical LEFT is +X when facing +Z (viewer's right)
+RIG_WORLD_LANDMARKS = {
+    LM_NOSE: (0.000, 1.575),
+    LM_L_SHOULDER: (0.185, 1.375),
+    LM_R_SHOULDER: (-0.185, 1.375),
+    LM_L_ELBOW: (0.255, 1.105),
+    LM_R_ELBOW: (-0.255, 1.105),
+    LM_L_WRIST: (0.295, 0.840),
+    LM_R_WRIST: (-0.295, 0.840),
+    LM_L_HIP: (0.105, 0.910),
+    LM_R_HIP: (-0.105, 0.910),
+    LM_L_KNEE: (0.108, 0.485),
+    LM_R_KNEE: (-0.108, 0.485),
+    LM_L_ANKLE: (0.115, 0.085),
+    LM_R_ANKLE: (-0.115, 0.085),
+}
 
 
 @dataclass
 class AlignParams:
     scale: float = 1.0
-    offset_x: float = 0.0   # Normalized canvas units (-1..1)
-    offset_y: float = 0.0   # Normalized canvas units (-1..1)
-    stretch_x: float = 1.0  # Horizontal width adjustment (0.6..1.5)
+    offset_x: float = 0.0      # Normalized canvas units (-1..1)
+    offset_y: float = 0.0      # Normalized canvas units (-1..1)
+    stretch_x: float = 1.0     # Horizontal width adjustment (0.6..1.5)
     flip_x: bool = False
+    pose_warp: float = 0.75    # 0.0 = rigid align only, 1.0 = full TPS body landmark warp
 
 
-def _get_rembg_session():
-    global _REMBG_SESSION
-    if _REMBG_SESSION is None:
+def _get_rembg_session(model_name: str):
+    key = CUTOUT_MODELS.get(model_name, DEFAULT_CUTOUT_MODEL)
+    if key not in _REMBG_SESSIONS:
         from rembg import new_session
-        _REMBG_SESSION = new_session("u2netp")
-    return _REMBG_SESSION
+        _REMBG_SESSIONS[key] = new_session(key)
+    return _REMBG_SESSIONS[key]
 
 
-def load_and_segment_photo(image_bytes: bytes, remove_bg: bool = True) -> np.ndarray:
-    """Load an image, apply EXIF orientation, resize to a sensible working size, and optionally remove background."""
+def _get_static_pose_heavy():
+    global _STATIC_POSE_HEAVY
+    if _STATIC_POSE_HEAVY is None:
+        _STATIC_POSE_HEAVY = mp.solutions.pose.Pose(
+            static_image_mode=True,
+            model_complexity=2,  # Heavy BlazePose for maximum landmark accuracy
+            enable_segmentation=False,
+            min_detection_confidence=0.45,
+        )
+    return _STATIC_POSE_HEAVY
+
+
+def _refine_cutout_rgba(rgba: np.ndarray) -> np.ndarray:
+    """Clean stray background blobs, tighten halo edges, and decontaminate edge colors."""
+    out = rgba.copy()
+    alpha = out[:, :, 3]
+    binary = (alpha > 45).astype(np.uint8)
+
+    # Keep only the largest connected foreground component (removes stray room objects)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    if num_labels > 2:
+        largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        keep = (labels == largest).astype(np.uint8)
+        # Soft feather on the kept mask so anti-aliased hair edges remain smooth
+        keep_soft = cv2.GaussianBlur(keep.astype(np.float32), (5, 5), 1.2)
+        alpha = np.clip(alpha.astype(np.float32) * keep_soft, 0, 255).astype(np.uint8)
+
+    # Slight matte tightening to eliminate faint semi-transparent background halos
+    alpha_f = alpha.astype(np.float32) / 255.0
+    alpha_f = np.clip((alpha_f - 0.08) / 0.86, 0.0, 1.0)
+    alpha_clean = np.round(alpha_f * 255.0).astype(np.uint8)
+
+    # Edge color decontamination: replace semi-transparent fringe RGB with nearest solid interior RGB
+    solid = alpha_clean > 210
+    fringe = (alpha_clean > 10) & (~solid)
+    if np.any(solid) and np.any(fringe):
+        inv_solid = (~solid).astype(np.uint8)
+        _, lbls = cv2.distanceTransformWithLabels(
+            inv_solid, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+        )
+        s_ys, s_xs = np.where(solid)
+        f_ys, f_xs = np.where(fringe)
+        idx = np.clip(lbls[f_ys, f_xs] - 1, 0, len(s_ys) - 1)
+        out[f_ys, f_xs, :3] = out[s_ys[idx], s_xs[idx], :3]
+
+    out[:, :, 3] = alpha_clean
+    return out
+
+
+def load_and_segment_photo(
+    image_bytes: bytes,
+    remove_bg: bool = True,
+    cutout_model: str = DEFAULT_CUTOUT_MODEL,
+) -> np.ndarray:
+    """Load an image, apply EXIF orientation, and run high-accuracy background cutout with edge refinement."""
     pil_img = Image.open(io.BytesIO(image_bytes))
     pil_img = ImageOps.exif_transpose(pil_img)
 
-    # Cap resolution for fast processing while preserving crisp detail
-    max_dim = 1024
+    max_dim = 1280
     if max(pil_img.size) > max_dim:
         pil_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
 
@@ -48,14 +146,23 @@ def load_and_segment_photo(image_bytes: bytes, remove_bg: bool = True) -> np.nda
             has_meaningful_alpha = True
 
     if remove_bg and not has_meaningful_alpha:
-        try:
-            from rembg import remove
-            session = _get_rembg_session()
-            pil_rgb = pil_img.convert("RGB")
-            out_img = remove(pil_rgb, session=session)
-            rgba = np.asarray(out_img.convert("RGBA"), dtype=np.uint8)
-        except Exception:
-            # Graceful fallback if rembg model download fails offline
+        from rembg import remove
+        pil_rgb = pil_img.convert("RGB")
+        # Try requested heavy model first, fall back cleanly to u2netp if download fails offline
+        tried = [cutout_model]
+        if cutout_model != "u2netp":
+            tried.append("u2netp")
+        rgba = None
+        for m_name in tried:
+            try:
+                session = _get_rembg_session(m_name)
+                out_img = remove(pil_rgb, session=session, post_process_mask=True)
+                rgba = np.asarray(out_img.convert("RGBA"), dtype=np.uint8)
+                rgba = _refine_cutout_rgba(rgba)
+                break
+            except Exception:
+                continue
+        if rgba is None:
             rgba = np.asarray(pil_img.convert("RGBA"), dtype=np.uint8)
     else:
         rgba = np.asarray(pil_img.convert("RGBA"), dtype=np.uint8)
@@ -63,19 +170,102 @@ def load_and_segment_photo(image_bytes: bytes, remove_bg: bool = True) -> np.nda
     return rgba
 
 
-def compute_auto_align(rgba: np.ndarray, rig_bounds: dict) -> AlignParams:
-    """Compute default alignment placing the person's head-to-toe silhouette inside the rig bounds."""
+def detect_photo_landmarks(rgba: np.ndarray) -> dict[int, tuple[float, float, float]]:
+    """Run MediaPipe Pose Heavy (model_complexity=2) on a photo to extract pixel-space body landmarks."""
     h, w = rgba.shape[:2]
+    # Composite onto neutral mid-grey so transparent background doesn't confuse the pose model
+    alpha_f = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
+    rgb = np.round(rgba[:, :, :3].astype(np.float32) * alpha_f + 128.0 * (1.0 - alpha_f)).astype(np.uint8)
+
+    pose = _get_static_pose_heavy()
+    res = pose.process(rgb)
+    if not res.pose_landmarks:
+        return {}
+
+    lms = res.pose_landmarks.landmark
+    out: dict[int, tuple[float, float, float]] = {}
+    for idx in RIG_WORLD_LANDMARKS.keys():
+        lm = lms[idx]
+        out[idx] = (float(lm.x * w), float(lm.y * h), float(lm.visibility))
+    return out
+
+
+def _get_rig_canvas_landmarks(is_back: bool) -> dict[int, tuple[float, float]]:
+    """Project male_casual.fbx anatomical anchors into (CANVAS_W, CANVAS_H) pixel space."""
+    res: dict[int, tuple[float, float]] = {}
+    for idx, (wx, wy) in RIG_WORLD_LANDMARKS.items():
+        cx, cy = world_to_canvas(np.array([wx]), np.array([wy]), is_back=is_back)
+        res[idx] = (float(cx[0]), float(cy[0]))
+    return res
+
+
+def compute_auto_align(
+    rgba: np.ndarray,
+    rig_bounds: dict,
+    landmarks: dict[int, tuple[float, float, float]] | None = None,
+    is_back: bool = False,
+) -> AlignParams:
+    """Compute pose-guided auto-alignment placing head/shoulders/hips/ankles onto male_casual.fbx."""
+    h, w = rgba.shape[:2]
+    base_scale = CANVAS_H / float(h)
+
+    # 1. Prefer high-accuracy pose-landmark alignment when shoulders & ankles are detected
+    if landmarks:
+        needed = [LM_L_SHOULDER, LM_R_SHOULDER, LM_L_ANKLE, LM_R_ANKLE]
+        if all(idx in landmarks and landmarks[idx][2] >= 0.35 for idx in needed):
+            rig_lm = _get_rig_canvas_landmarks(is_back=is_back)
+
+            # Vertical span: shoulders (or nose if visible) to ankles
+            sh_y_src = 0.5 * (landmarks[LM_L_SHOULDER][1] + landmarks[LM_R_SHOULDER][1])
+            an_y_src = 0.5 * (landmarks[LM_L_ANKLE][1] + landmarks[LM_R_ANKLE][1])
+            sh_y_dst = 0.5 * (rig_lm[LM_L_SHOULDER][1] + rig_lm[LM_R_SHOULDER][1])
+            an_y_dst = 0.5 * (rig_lm[LM_L_ANKLE][1] + rig_lm[LM_R_ANKLE][1])
+
+            src_span_y = max(20.0, an_y_src - sh_y_src)
+            dst_span_y = max(20.0, an_y_dst - sh_y_dst)
+            px_scale = dst_span_y / src_span_y
+            scale = px_scale / base_scale
+
+            # Horizontal width fit using shoulder width
+            sh_w_src = abs(landmarks[LM_L_SHOULDER][0] - landmarks[LM_R_SHOULDER][0])
+            sh_w_dst = abs(rig_lm[LM_L_SHOULDER][0] - rig_lm[LM_R_SHOULDER][0])
+            stretch_x = 1.0
+            if sh_w_src > 10.0:
+                stretch_x = float(np.clip(sh_w_dst / (sh_w_src * px_scale), 0.78, 1.28))
+
+            # Center X/Y using torso midpoint (shoulders + hips if available)
+            if LM_L_HIP in landmarks and LM_R_HIP in landmarks:
+                cx_src = 0.25 * (
+                    landmarks[LM_L_SHOULDER][0]
+                    + landmarks[LM_R_SHOULDER][0]
+                    + landmarks[LM_L_HIP][0]
+                    + landmarks[LM_R_HIP][0]
+                )
+            else:
+                cx_src = 0.5 * (landmarks[LM_L_SHOULDER][0] + landmarks[LM_R_SHOULDER][0])
+
+            cy_src = 0.5 * (sh_y_src + an_y_src)
+            cy_dst = 0.5 * (sh_y_dst + an_y_dst)
+
+            dx_px = (CANVAS_W * 0.5) - (cx_src - w * 0.5) * (px_scale * stretch_x) - CANVAS_W * 0.5
+            dy_px = cy_dst - (cy_src - h * 0.5) * px_scale - CANVAS_H * 0.5
+
+            return AlignParams(
+                scale=float(np.clip(scale, 0.25, 4.0)),
+                offset_x=float(np.clip(dx_px / CANVAS_W, -0.8, 0.8)),
+                offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
+                stretch_x=round(stretch_x, 3),
+                flip_x=False,
+                pose_warp=0.75,
+            )
+
+    # 2. Fallback: alpha silhouette bounding box alignment
     alpha = rgba[:, :, 3]
     fg = alpha > 40
-
     if np.count_nonzero(fg) < (h * w * 0.01):
-        # Fallback: full image
-        y0, y1 = 0, h - 1
-        x0, x1 = 0, w - 1
+        y0, y1, x0, x1 = 0, h - 1, 0, w - 1
     else:
         ys, xs = np.where(fg)
-        # Use 0.5th and 99.5th percentiles to ignore stray single-pixel noise
         y0 = int(np.percentile(ys, 0.5))
         y1 = int(np.percentile(ys, 99.5))
         x0 = int(np.percentile(xs, 1.0))
@@ -86,30 +276,21 @@ def compute_auto_align(rgba: np.ndarray, rig_bounds: dict) -> AlignParams:
     person_cx = (x0 + x1) * 0.5
     person_cy = (y0 + y1) * 0.5
 
-    # Target rig height & center in canvas pixels
     target_y_top = rig_bounds["y_top"] * CANVAS_H
     target_y_bot = rig_bounds["y_bot"] * CANVAS_H
     target_h = target_y_bot - target_y_top
     target_cy = (target_y_top + target_y_bot) * 0.5
     target_cx = CANVAS_W * 0.5
 
-    # Base scale maps image height -> CANVAS_H; align.scale multiplies that
-    base_scale = CANVAS_H / float(h)
     needed_px_scale = target_h / float(person_h)
     scale = needed_px_scale / base_scale
 
-    # Compute offset so person's bounding center lands on rig center
     dx_px = target_cx - (person_cx - w * 0.5) * (base_scale * scale) - CANVAS_W * 0.5
     dy_px = target_cy - (person_cy - h * 0.5) * (base_scale * scale) - CANVAS_H * 0.5
 
-    # Gentle horizontal width fit if the person is much wider/narrower than the rig
     rig_w_px = (rig_bounds["x_max"] - rig_bounds["x_min"]) * CANVAS_W
     scaled_w_px = person_w * (base_scale * scale)
-    stretch_x = 1.0
-    if scaled_w_px > 10:
-        ratio = rig_w_px / scaled_w_px
-        # Keep proportions natural: clamp gentle auto-fit
-        stretch_x = float(np.clip(ratio, 0.85, 1.18))
+    stretch_x = float(np.clip(rig_w_px / scaled_w_px, 0.85, 1.18)) if scaled_w_px > 10 else 1.0
 
     return AlignParams(
         scale=float(np.clip(scale, 0.25, 4.0)),
@@ -117,11 +298,74 @@ def compute_auto_align(rgba: np.ndarray, rig_bounds: dict) -> AlignParams:
         offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
         stretch_x=round(stretch_x, 3),
         flip_x=False,
+        pose_warp=0.75,
     )
 
 
-def render_aligned_canvas(rgba: np.ndarray, align: AlignParams) -> np.ndarray:
-    """Warp the segmented RGBA photo onto the (CANVAS_H, CANVAS_W) rig projection canvas."""
+def _apply_tps_pose_warp(
+    warped_canvas: np.ndarray,
+    src_canvas_pts: np.ndarray,
+    dst_canvas_pts: np.ndarray,
+    strength: float,
+) -> np.ndarray:
+    """Smooth Thin-Plate Spline warp aligning detected person joints onto male_casual.fbx joints."""
+    if strength <= 0.01 or len(src_canvas_pts) < 4:
+        return warped_canvas
+
+    # Blend target positions between identity (src) and rig skeleton (dst) by strength
+    blended_dst = src_canvas_pts + (dst_canvas_pts - src_canvas_pts) * float(np.clip(strength, 0.0, 1.0))
+
+    # Clamp extreme per-point displacements so outlier limbs never fold the image
+    delta = blended_dst - src_canvas_pts
+    mag = np.linalg.norm(delta, axis=1, keepdims=True)
+    max_shift = 72.0
+    scale_down = np.where(mag > max_shift, max_shift / np.maximum(mag, 1e-5), 1.0)
+    blended_dst = src_canvas_pts + delta * scale_down
+
+    # Add 4 fixed canvas corners so the outer warp stays smooth and well-behaved
+    corners = np.array(
+        [[0.0, 0.0], [CANVAS_W - 1.0, 0.0], [0.0, CANVAS_H - 1.0], [CANVAS_W - 1.0, CANVAS_H - 1.0]],
+        dtype=np.float32,
+    )
+    ctrl_dst = np.vstack([blended_dst, corners])
+    ctrl_disp = np.vstack([src_canvas_pts - blended_dst, np.zeros_like(corners)])
+
+    # Inverse mapping (dst -> src) for cv2.remap evaluated on a fast 48x96 coarse grid
+    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=180.0)
+
+    gw, gh = 48, 96
+    gx = np.linspace(0, CANVAS_W - 1, gw, dtype=np.float32)
+    gy = np.linspace(0, CANVAS_H - 1, gh, dtype=np.float32)
+    grid_x, grid_y = np.meshgrid(gx, gy)
+    pts = np.stack([grid_x.ravel(), grid_y.ravel()], axis=-1)
+
+    disp = rbf(pts).reshape(gh, gw, 2).astype(np.float32)
+    disp_full = cv2.resize(disp, (CANVAS_W, CANVAS_H), interpolation=cv2.INTER_CUBIC)
+
+    full_x, full_y = np.meshgrid(
+        np.arange(CANVAS_W, dtype=np.float32),
+        np.arange(CANVAS_H, dtype=np.float32),
+    )
+    map_x = full_x + disp_full[:, :, 0]
+    map_y = full_y + disp_full[:, :, 1]
+
+    return cv2.remap(
+        warped_canvas,
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+
+
+def render_aligned_canvas(
+    rgba: np.ndarray,
+    align: AlignParams,
+    landmarks: dict[int, tuple[float, float, float]] | None = None,
+    is_back: bool = False,
+) -> np.ndarray:
+    """Warp the segmented RGBA photo onto the (CANVAS_H, CANVAS_W) rig canvas, optionally applying TPS pose fit."""
     src = cv2.flip(rgba, 1) if align.flip_x else rgba
     h, w = src.shape[:2]
 
@@ -144,4 +388,30 @@ def render_aligned_canvas(rgba: np.ndarray, align: AlignParams) -> np.ndarray:
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0, 0, 0, 0),
     )
+
+    # Apply smooth pose-guided TPS warp if landmarks are available and pose_warp > 0
+    if landmarks and align.pose_warp > 0.01:
+        rig_lm = _get_rig_canvas_landmarks(is_back=is_back)
+        src_pts = []
+        dst_pts = []
+        for idx, (lx, ly, vis) in landmarks.items():
+            if vis < 0.40 or idx not in rig_lm:
+                continue
+            # Skip nose on back photo (face isn't visible)
+            if is_back and idx == LM_NOSE:
+                continue
+            px = (w - 1.0 - lx) if align.flip_x else lx
+            cx = px * sx + tx
+            cy = ly * sy + ty
+            src_pts.append([cx, cy])
+            dst_pts.append([rig_lm[idx][0], rig_lm[idx][1]])
+
+        if len(src_pts) >= 5:
+            warped = _apply_tps_pose_warp(
+                warped,
+                np.asarray(src_pts, dtype=np.float32),
+                np.asarray(dst_pts, dtype=np.float32),
+                strength=align.pose_warp,
+            )
+
     return warped

@@ -20,7 +20,7 @@ const state = {
 };
 
 function defaultAlign() {
-  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false };
+  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false, pose_warp: 0.75 };
 }
 
 // ---------- DOM refs ----------
@@ -405,6 +405,9 @@ function syncAlignSliders() {
   $('valScale').textContent = a.scale.toFixed(2);
   $('rngStretch').value = a.stretch_x.toFixed(2);
   $('valStretch').textContent = a.stretch_x.toFixed(2);
+  const pw = a.pose_warp ?? 0.75;
+  $('rngPoseWarp').value = pw.toFixed(2);
+  $('valPoseWarp').textContent = pw.toFixed(2);
 }
 
 // Drag & wheel on alignment canvas
@@ -457,12 +460,37 @@ alignCanvas.addEventListener(
 );
 
 // ---------- Photo Upload ----------
+async function applyUploadedPhotoResult(side, labelName, data) {
+  const img = await new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = reject;
+    im.src = data.preview_url + '?t=' + Date.now();
+  });
+
+  state.photos[side].id = data.photo_id;
+  state.photos[side].img = img;
+  state.photos[side].align = { ...data.align };
+  state.photos[side].autoAlign = { ...data.align };
+
+  const dropEl = side === 'front' ? $('dropFront') : $('dropBack');
+  const stateEl = side === 'front' ? $('frontState') : $('backState');
+  dropEl.classList.add('has-photo');
+  stateEl.textContent = data.pose_detected ? `${labelName} (AI pose)` : labelName;
+
+  setActiveSide(side);
+  btnBake.disabled = false;
+  await bakeTextureNow();
+}
+
 async function handlePhotoUpload(side, file) {
   if (!file) return;
-  setStatus(`Processing ${side} photo (${chkRemoveBg.checked ? 'removing background' : 'direct'})...`);
+  const cutoutModel = $('selCutoutModel').value;
+  setStatus(`Processing ${side} photo (${chkRemoveBg.checked ? cutoutModel : 'direct'})...`);
   const fd = new FormData();
   fd.append('side', side);
   fd.append('remove_bg', chkRemoveBg.checked ? 'true' : 'false');
+  fd.append('cutout_model', cutoutModel);
   fd.append('file', file);
 
   try {
@@ -472,27 +500,33 @@ async function handlePhotoUpload(side, file) {
       throw new Error(err.detail || `Upload failed (${res.status})`);
     }
     const data = await res.json();
+    await applyUploadedPhotoResult(side, file.name, data);
+  } catch (err) {
+    console.error(err);
+    setStatus(`Error: ${err.message}`);
+  }
+}
 
-    const img = await new Promise((resolve, reject) => {
-      const im = new Image();
-      im.onload = () => resolve(im);
-      im.onerror = reject;
-      im.src = data.preview_url + '?t=' + Date.now();
-    });
+async function handleBurstUpload(side, files) {
+  if (!files || !files.length) return;
+  const cutoutModel = $('selCutoutModel').value;
+  setStatus(`Picking sharpest ${side} frame & cutting out (${cutoutModel})...`);
+  const fd = new FormData();
+  fd.append('side', side);
+  fd.append('remove_bg', chkRemoveBg.checked ? 'true' : 'false');
+  fd.append('cutout_model', cutoutModel);
+  for (const f of files) {
+    fd.append('files', f, f.name);
+  }
 
-    state.photos[side].id = data.photo_id;
-    state.photos[side].img = img;
-    state.photos[side].align = { ...data.align };
-    state.photos[side].autoAlign = { ...data.align };
-
-    const dropEl = side === 'front' ? $('dropFront') : $('dropBack');
-    const stateEl = side === 'front' ? $('frontState') : $('backState');
-    dropEl.classList.add('has-photo');
-    stateEl.textContent = file.name;
-
-    setActiveSide(side);
-    btnBake.disabled = false;
-    await bakeTextureNow();
+  try {
+    const res = await fetch('/api/camera/burst-upload', { method: 'POST', body: fd });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `Burst upload failed (${res.status})`);
+    }
+    const data = await res.json();
+    await applyUploadedPhotoResult(side, `camera_${side}.jpg`, data);
   } catch (err) {
     console.error(err);
     setStatus(`Error: ${err.message}`);
@@ -625,6 +659,13 @@ $('rngStretch').addEventListener('input', (e) => {
   drawAlignmentCanvas();
 });
 $('rngStretch').addEventListener('change', () => scheduleBake(50));
+
+$('rngPoseWarp').addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  state.photos[state.activeSide].align.pose_warp = v;
+  $('valPoseWarp').textContent = v.toFixed(2);
+});
+$('rngPoseWarp').addEventListener('change', () => scheduleBake(50));
 
 $('btnFlipX').addEventListener('click', () => {
   const a = state.photos[state.activeSide].align;
@@ -982,28 +1023,37 @@ async function captureBoothPhoto() {
   const vh = boothVideo.videoHeight;
   if (!vw || !vh) return;
 
+  const side = booth.side;
+  booth.readySince = null;
+  boothCountdown.hidden = true;
+  booth.cooldownUntil = performance.now() + 3000;
+  boothGuidance.textContent = 'Capturing 5-frame sharpness burst...';
+
+  // Capture 5 full-resolution unmirrored frames over ~320ms and let the backend pick the sharpest
+  const snapCanvas = document.createElement('canvas');
+  snapCanvas.width = vw;
+  snapCanvas.height = vh;
+  const snapCtx = snapCanvas.getContext('2d');
+
+  const burstFiles = [];
+  for (let i = 0; i < 5; i++) {
+    snapCtx.drawImage(boothVideo, 0, 0, vw, vh);
+    const blob = await new Promise((resolve) => snapCanvas.toBlob(resolve, 'image/jpeg', 0.95));
+    if (blob) {
+      burstFiles.push(new File([blob], `camera_${side}_${i}.jpg`, { type: 'image/jpeg' }));
+    }
+    if (i < 4) await new Promise((r) => setTimeout(r, 70));
+  }
+
   // Flash & shutter chime
   boothFlash.classList.add('is-flashing');
   playBeep(1040, 180);
   setTimeout(() => boothFlash.classList.remove('is-flashing'), 140);
 
-  // Capture crisp full-resolution unmirrored frame from webcam
-  const snapCanvas = document.createElement('canvas');
-  snapCanvas.width = vw;
-  snapCanvas.height = vh;
-  snapCanvas.getContext('2d').drawImage(boothVideo, 0, 0, vw, vh);
-
-  const side = booth.side;
-  const blob = await new Promise((resolve) => snapCanvas.toBlob(resolve, 'image/jpeg', 0.94));
-  const file = new File([blob], `camera_${side}.jpg`, { type: 'image/jpeg' });
-
   booth.capturedSides.add(side);
-  booth.readySince = null;
-  boothCountdown.hidden = true;
-  booth.cooldownUntil = performance.now() + 2600;
 
-  // Upload & bake in background while booth advances
-  handlePhotoUpload(side, file);
+  // Upload sharpest burst frame & bake in background while booth advances
+  handleBurstUpload(side, burstFiles);
 
   if (side === 'front' && !booth.capturedSides.has('back')) {
     setBoothSide('back');

@@ -17,8 +17,15 @@ from PIL import Image
 from pydantic import BaseModel
 
 from .fbx_mesh import load_rig_mesh
-from .photo_prep import AlignParams, compute_auto_align, load_and_segment_photo, render_aligned_canvas
-from .pose_tracker import analyze_camera_frame
+from .photo_prep import (
+    DEFAULT_CUTOUT_MODEL,
+    AlignParams,
+    compute_auto_align,
+    detect_photo_landmarks,
+    load_and_segment_photo,
+    render_aligned_canvas,
+)
+from .pose_tracker import analyze_camera_frame, pick_sharpest_frame
 from .psx_baker import PSXStyleParams, bake_psx_texture
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -31,8 +38,8 @@ app = FastAPI(title="PSXME — PSX Character Rig Texture Studio")
 # Load rig mesh & precompute UV-to-3D lookup tables at startup
 RIG = load_rig_mesh(ASSETS_DIR / "male_casual.fbx")
 
-# In-memory photo cache: photo_id -> np.ndarray (H, W, 4) uint8 RGBA
-PHOTO_STORE: dict[str, np.ndarray] = {}
+# In-memory photo cache: photo_id -> {"rgba": np.ndarray, "landmarks": dict}
+PHOTO_STORE: dict[str, dict] = {}
 MAX_CACHED_PHOTOS = 24
 
 
@@ -54,6 +61,7 @@ class AlignModel(BaseModel):
     offset_y: float = 0.0
     stretch_x: float = 1.0
     flip_x: bool = False
+    pose_warp: float = 0.75
 
 
 class StyleModel(BaseModel):
@@ -101,10 +109,46 @@ def get_silhouette(side: str):
     return Response(content=SILHOUETTE_PNG[side], media_type="image/png")
 
 
+def _store_and_align_photo(raw_bytes: bytes, side: str, remove_bg: bool, cutout_model: str) -> dict:
+    try:
+        rgba = load_and_segment_photo(raw_bytes, remove_bg=remove_bg, cutout_model=cutout_model)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not decode image: {exc}") from exc
+
+    landmarks = detect_photo_landmarks(rgba)
+    is_back = side == "back"
+    auto_align = compute_auto_align(rgba, RIG.rig_bounds, landmarks=landmarks, is_back=is_back)
+
+    if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
+        oldest_key = next(iter(PHOTO_STORE))
+        PHOTO_STORE.pop(oldest_key, None)
+
+    photo_id = uuid.uuid4().hex[:12]
+    PHOTO_STORE[photo_id] = {"rgba": rgba, "landmarks": landmarks}
+
+    return {
+        "photo_id": photo_id,
+        "side": side,
+        "width": int(rgba.shape[1]),
+        "height": int(rgba.shape[0]),
+        "pose_detected": bool(landmarks),
+        "preview_url": f"/api/photo/{photo_id}/preview",
+        "align": {
+            "scale": round(auto_align.scale, 4),
+            "offset_x": round(auto_align.offset_x, 4),
+            "offset_y": round(auto_align.offset_y, 4),
+            "stretch_x": round(auto_align.stretch_x, 4),
+            "flip_x": auto_align.flip_x,
+            "pose_warp": round(auto_align.pose_warp, 2),
+        },
+    }
+
+
 @app.post("/api/photo/upload")
 async def upload_photo(
     side: str = Form(...),
     remove_bg: bool = Form(True),
+    cutout_model: str = Form(DEFAULT_CUTOUT_MODEL),
     file: UploadFile = File(...),
 ):
     if side not in ("front", "back"):
@@ -114,76 +158,76 @@ async def upload_photo(
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Empty file")
 
-    try:
-        rgba = load_and_segment_photo(raw_bytes, remove_bg=remove_bg)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Could not decode image: {exc}") from exc
+    return _store_and_align_photo(raw_bytes, side, remove_bg, cutout_model)
 
-    # Evict oldest cached photo if limit reached
-    if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
-        oldest_key = next(iter(PHOTO_STORE))
-        PHOTO_STORE.pop(oldest_key, None)
 
-    photo_id = uuid.uuid4().hex[:12]
-    PHOTO_STORE[photo_id] = rgba
-    auto_align = compute_auto_align(rgba, RIG.rig_bounds)
+@app.post("/api/camera/burst-upload")
+async def burst_upload_photo(
+    side: str = Form(...),
+    remove_bg: bool = Form(True),
+    cutout_model: str = Form(DEFAULT_CUTOUT_MODEL),
+    files: list[UploadFile] = File(...),
+):
+    if side not in ("front", "back"):
+        raise HTTPException(status_code=400, detail="side must be 'front' or 'back'")
+    frames_bytes = [await f.read() for f in files]
+    frames_bytes = [b for b in frames_bytes if b]
+    if not frames_bytes:
+        raise HTTPException(status_code=400, detail="No burst frames provided")
 
-    return {
-        "photo_id": photo_id,
-        "side": side,
-        "width": int(rgba.shape[1]),
-        "height": int(rgba.shape[0]),
-        "preview_url": f"/api/photo/{photo_id}/preview",
-        "align": {
-            "scale": round(auto_align.scale, 4),
-            "offset_x": round(auto_align.offset_x, 4),
-            "offset_y": round(auto_align.offset_y, 4),
-            "stretch_x": round(auto_align.stretch_x, 4),
-            "flip_x": auto_align.flip_x,
-        },
-    }
+    best_bytes, sharpness = pick_sharpest_frame(frames_bytes)
+    result = _store_and_align_photo(best_bytes, side, remove_bg, cutout_model)
+    result["burst_count"] = len(frames_bytes)
+    result["sharpness"] = round(sharpness, 1)
+    return result
 
 
 @app.get("/api/photo/{photo_id}/preview")
 def get_photo_preview(photo_id: str):
-    rgba = PHOTO_STORE.get(photo_id)
-    if rgba is None:
+    entry = PHOTO_STORE.get(photo_id)
+    if entry is None:
         raise HTTPException(status_code=404, detail="Photo not found")
-    return Response(content=_rgba_to_png_bytes(rgba), media_type="image/png")
+    return Response(content=_rgba_to_png_bytes(entry["rgba"]), media_type="image/png")
 
 
 @app.post("/api/bake")
 def bake_texture(req: BakeRequest):
-    front_rgba = PHOTO_STORE.get(req.front_id) if req.front_id else None
-    back_rgba = PHOTO_STORE.get(req.back_id) if req.back_id else None
+    front_entry = PHOTO_STORE.get(req.front_id) if req.front_id else None
+    back_entry = PHOTO_STORE.get(req.back_id) if req.back_id else None
 
-    if front_rgba is None and back_rgba is None:
+    if front_entry is None and back_entry is None:
         raise HTTPException(status_code=400, detail="Upload at least a front or back photo first.")
 
     front_canvas = None
-    if front_rgba is not None:
+    if front_entry is not None:
         front_canvas = render_aligned_canvas(
-            front_rgba,
+            front_entry["rgba"],
             AlignParams(
                 scale=req.front_align.scale,
                 offset_x=req.front_align.offset_x,
                 offset_y=req.front_align.offset_y,
                 stretch_x=req.front_align.stretch_x,
                 flip_x=req.front_align.flip_x,
+                pose_warp=req.front_align.pose_warp,
             ),
+            landmarks=front_entry["landmarks"],
+            is_back=False,
         )
 
     back_canvas = None
-    if back_rgba is not None:
+    if back_entry is not None:
         back_canvas = render_aligned_canvas(
-            back_rgba,
+            back_entry["rgba"],
             AlignParams(
                 scale=req.back_align.scale,
                 offset_x=req.back_align.offset_x,
                 offset_y=req.back_align.offset_y,
                 stretch_x=req.back_align.stretch_x,
                 flip_x=req.back_align.flip_x,
+                pose_warp=req.back_align.pose_warp,
             ),
+            landmarks=back_entry["landmarks"],
+            is_back=True,
         )
 
     style = PSXStyleParams(

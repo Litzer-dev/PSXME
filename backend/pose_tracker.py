@@ -60,13 +60,33 @@ def _get_pose_detector():
     if _POSE_DETECTOR is None:
         _POSE_DETECTOR = mp.solutions.pose.Pose(
             static_image_mode=False,
-            model_complexity=1,
+            model_complexity=2,  # Heavy BlazePose for superior body & back-view tracking
             smooth_landmarks=True,
             enable_segmentation=False,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5,
+            min_detection_confidence=0.55,
+            min_tracking_confidence=0.55,
         )
     return _POSE_DETECTOR
+
+
+def pick_sharpest_frame(frames_bytes: list[bytes]) -> tuple[bytes, float]:
+    """Score a burst of raw image frames by Laplacian focus sharpness and return the crispest one."""
+    best_bytes = frames_bytes[0]
+    best_score = -1.0
+    for raw in frames_bytes:
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        # Focus metric on the central person region (ignore outer background blur)
+        h, w = gray.shape
+        crop = gray[int(h * 0.05) : int(h * 0.95), int(w * 0.18) : int(w * 0.82)]
+        score = float(cv2.Laplacian(crop, cv2.CV_64F).var())
+        if score > best_score:
+            best_score = score
+            best_bytes = raw
+    return best_bytes, max(0.0, best_score)
 
 
 def analyze_camera_frame(
