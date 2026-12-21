@@ -191,7 +191,7 @@ export class MixamoRetargeter {
 
   _computeArmTPoseCorrections(dstBones) {
     const fixes = {};
-    const alignLimbToAxis = (upperName, lowerName, targetAxis) => {
+    const alignLimbToAxis = (upperName, lowerName, handName, targetAxis) => {
       const upper = dstBones[upperName];
       const lower = dstBones[lowerName];
       if (!upper || !lower) return;
@@ -204,10 +204,11 @@ export class MixamoRetargeter {
       const qFix = new THREE.Quaternion().setFromUnitVectors(curDir, targetAxis);
       fixes[upperName] = qFix;
       fixes[lowerName] = qFix.clone();
+      if (handName) fixes[handName] = qFix.clone();
     };
     // Mixamo T-pose: LeftArm points +X (character's left), RightArm points -X (character's right)
-    alignLimbToAxis('upper_arm_left', 'forearm_left', new THREE.Vector3(1, 0, 0));
-    alignLimbToAxis('upper_arm_right', 'forearm_right', new THREE.Vector3(-1, 0, 0));
+    alignLimbToAxis('upper_arm_left', 'forearm_left', 'hand_left', new THREE.Vector3(1, 0, 0));
+    alignLimbToAxis('upper_arm_right', 'forearm_right', 'hand_right', new THREE.Vector3(-1, 0, 0));
     return fixes;
   }
 
