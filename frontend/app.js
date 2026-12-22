@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { MixamoRetargeter } from './mixamo_retarget.js?v=20261222c';
+import { MixamoRetargeter } from './mixamo_retarget.js?v=20261222d';
 
 // ---------- State ----------
 const state = {
@@ -316,20 +316,17 @@ function configurePSXTexture(tex) {
 function applyPackAPoseToPoint(p, isPackRig) {
   if (!isPackRig) return p;
   const sy = p.y;
-  if (sy < 0.76 || sy > 1.46) return p;
+  if (sy < 0.74 || sy > 1.44) return p;
   const sign = p.x >= 0 ? 1.0 : -1.0;
   const sx = p.x * sign;
-  const xThresh = 0.155 + Math.max(0, Math.min(1, (1.35 - sy) / 0.50)) * 0.036;
-  const wX = Math.max(0, Math.min(1, (sx - xThresh) / 0.024));
-  const wYTop = Math.max(0, Math.min(1, (1.46 - sy) / 0.055));
-  const w = wX * wYTop;
-  if (w <= 0.001) return p;
+  const xThresh = sy < 1.04 ? 0.180 : 0.150;
+  if (sx <= xThresh) return p;
 
   const pivX = sign * 0.165;
   const pivY = 1.415;
   const dx = p.x - pivX;
   const dy = p.y - pivY;
-  const ang = ((24.0 * Math.PI) / 180.0) * sign * w;
+  const ang = ((24.0 * Math.PI) / 180.0) * sign;
   const ca = Math.cos(ang);
   const sa = Math.sin(ang);
   p.x = pivX + dx * ca - dy * sa;
@@ -509,8 +506,11 @@ function updateAnimation(dt, t) {
 
   if (state.animMode === 'apose') {
     rigRoot.rotation.y = 0;
-    resetBonesToRest();
-    if (mixamo.dstPelvis) mixamo.dstPelvis.position.copy(mixamo.dstPelvisRestPos);
+    if (mixamo.ready) {
+      mixamo.applyAPose(rigRoot);
+    } else {
+      resetBonesToRest();
+    }
     return;
   }
 

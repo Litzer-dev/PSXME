@@ -100,25 +100,22 @@ def _apply_pack_apose(verts: np.ndarray, angle_deg: float = 24.0) -> np.ndarray:
     piv_x, piv_y = 0.165, 1.415
 
     for sign in (1.0, -1.0):
-        # Smooth arm mask: cleanly separates arms from torso AND robe/hips skirt
-        # At shoulder (y=1.38) arm starts at |x|=0.155; at hip/wrist (y=0.85) arm starts at |x|=0.188
+        # Rigid solid-arm mask: rotates the ENTIRE arm (inner + outer edge + hand) uniformly by +/-24 deg
+        # without stretching the forearm into a wedge, while leaving torso & hips untouched.
         sx = out[:, 0] * sign
         sy = out[:, 1]
-        in_y = (sy >= 0.76) & (sy <= 1.46)
-        x_thresh = 0.155 + np.clip((1.35 - sy) / 0.50, 0.0, 1.0) * 0.036
-        w_x = np.clip((sx - x_thresh) / 0.024, 0.0, 1.0)
-        w_y_top = np.clip((1.46 - sy) / 0.055, 0.0, 1.0)
-        w = np.where(in_y, w_x * w_y_top, 0.0)
-        mask = w > 0.001
+        in_y = (sy >= 0.74) & (sy <= 1.44)
+        # Torso & robe hem stay <= 0.175 below y=1.05; arms/hands live strictly outside x_thresh
+        x_thresh = np.where(sy < 1.04, 0.180, 0.150)
+        mask = in_y & (sx > x_thresh)
         if not np.any(mask):
             continue
 
         dx = out[mask, 0] - sign * piv_x
         dy = out[mask, 1] - piv_y
-        # Rotate outward around Z axis: +angle for +X (left arm), -angle for -X (right arm)
-        ang = rad * sign * w[mask]
-        ca = np.cos(ang)
-        sa = np.sin(ang)
+        ang = rad * sign
+        ca = float(np.cos(ang))
+        sa = float(np.sin(ang))
         rx = dx * ca - dy * sa
         ry = dx * sa + dy * ca
         out[mask, 0] = sign * piv_x + rx

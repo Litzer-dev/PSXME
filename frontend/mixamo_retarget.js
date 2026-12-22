@@ -308,6 +308,42 @@ export class MixamoRetargeter {
     return true;
   }
 
+  applyAPose(dstRoot) {
+    if (!this.pairs.length) return;
+    dstRoot.updateMatrixWorld(true);
+    if (this.dstPelvis) {
+      this.dstPelvis.position.copy(this.dstPelvisRestPos);
+    }
+
+    // Target world rotation from Mixamo T-pose:
+    // Left arm rotates down -66 deg around Z (24 deg out from straight down);
+    // Right arm rotates down +66 deg around Z (-24 deg out from straight down).
+    const qLeftAPose = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (-66 * Math.PI) / 180);
+    const qRightAPose = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (66 * Math.PI) / 180);
+    const qIdent = new THREE.Quaternion();
+
+    for (const pair of this.pairs) {
+      const n = normBoneName(pair.dstBone.name);
+      let qDelta = qIdent;
+      if (n.includes('arml') || n.includes('armleft') || n.includes('handl') || n.includes('handleft') || n.endsWith('01l') || n.endsWith('02l')) {
+        qDelta = qLeftAPose;
+      } else if (n.includes('armr') || n.includes('armright') || n.includes('handr') || n.includes('handright') || n.endsWith('01r') || n.endsWith('02r')) {
+        qDelta = qRightAPose;
+      }
+      this._qDstTarget.copy(qDelta).multiply(pair.dstWorldRest);
+
+      if (pair.dstBone.parent) {
+        pair.dstBone.parent.updateWorldMatrix(true, false);
+        pair.dstBone.parent.getWorldQuaternion(this._qParentInv);
+        this._qParentInv.invert();
+        pair.dstBone.quaternion.copy(this._qParentInv).multiply(this._qDstTarget);
+      } else {
+        pair.dstBone.quaternion.copy(this._qDstTarget);
+      }
+      pair.dstBone.updateMatrixWorld(false);
+    }
+  }
+
   update(dt, dstRoot) {
     if (!this.ready || !this.mixer) return;
     this.mixer.update(Math.min(dt, 0.05));
