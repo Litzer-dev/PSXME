@@ -316,10 +316,11 @@ function configurePSXTexture(tex) {
 function applyPackAPoseToPoint(p, isPackRig) {
   if (!isPackRig) return p;
   const sy = p.y;
-  if (sy < 0.72 || sy > 1.46) return p;
+  if (sy < 0.76 || sy > 1.46) return p;
   const sign = p.x >= 0 ? 1.0 : -1.0;
   const sx = p.x * sign;
-  const wX = Math.max(0, Math.min(1, (sx - 0.145) / 0.030));
+  const xThresh = 0.155 + Math.max(0, Math.min(1, (1.35 - sy) / 0.50)) * 0.036;
+  const wX = Math.max(0, Math.min(1, (sx - xThresh) / 0.024));
   const wYTop = Math.max(0, Math.min(1, (1.46 - sy) / 0.055));
   const w = wX * wYTop;
   if (w <= 0.001) return p;

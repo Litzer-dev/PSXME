@@ -57,8 +57,9 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
   - `male_1` (`Male_1` / `Cube.001`), `male_2` (`Male_2` / `Cube.002`), `male_3` (`Male_3` / `Cube.003`), `male_4` (`Male_4` / `Cube.004`) — 292–302 vertices each.
 - **PSX Female Pack** (`assets/packs/female/PSX Female Pack.fbx`, FBX v7400, shared `Armature.001`):
   - `female_1` (`Woman_1` / `Cube.002`), `female_2` (`Woman_2` / `Cube.003`), `female_3` (`Woman_3` / `Cube.004`), `female_4` (`Woman_4` / `Cube.001`) — 310–414 vertices each.
-- **Canonical Normalization** (`backend/fbx_mesh.py`):
-  - Both Blender-exported packs use `Lcl Rotation = [-90, 0, 0]`; `_parse_fbx_geometry(..., rotate_x_neg90=True, normalize_height=1.73)` converts `(x, y, z) → (x, +z, -y)` and normalizes every character to **`1.73 m` standing height**, feet at **`Y = 0`**, **`+Z` Front**, **`-Z` Back**, **`+X` Anatomical Left**.
+- **Canonical A-Pose Normalization** (`backend/fbx_mesh.py`, `frontend/app.js`):
+  - Both Blender-exported packs use `Lcl Rotation = [-90, 0, 0]`; `_parse_fbx_geometry(..., rotate_x_neg90=True, normalize_height=1.73)` converts `(x, y, z) → (x, +z, -y)`, normalizes every character to **`1.73 m` standing height** (`Y = 0` feet, `+Z` Front), and articulates the pack's straight-down arms outward by **`±24°`** around the shoulder pivots (`_apply_pack_apose`) into a true **A-Pose** matching the user's A-Pose 1-to-1.
+  - `frontend/app.js` applies the identical `applyPackAPoseToPoint()` formula when generating the 0%-overlap Front/Back Atlas UVs so backend projection and Three.js rendering match to the sub-pixel.
 - **Shared Pack Skeleton Bones** (both Male & Female packs):
   - `Hip`, `Chest`, `Head`, `UpperArm.L/R`, `LowerArm.L/R`, `Hand.L/R`, `Upperleg.L/R`, `Lowerleg.L/R`, `Foot.L/R` — mapped automatically via multi-alias lookup in `frontend/mixamo_retarget.js` (also retains compatibility with legacy `male_casual.fbx` bone names).
 - **Orthographic Projection Canvas** (`backend/fbx_mesh.py`):
@@ -221,4 +222,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `9e4c1c8` / `7c02b6a` — Added `Cache-Control: no-store` on `/` and `/static/*` and independent UpperArm/LowerArm T-pose calibration for bent-elbow rigs.
 - `2c58286` / `755d012` — Fixed detached/floating limbs and lying-flat bug by driving outermost pack bones without `skeleton.pose()`, added per-boot cache-busting on frontend assets, and restored `Classic Male`.
 - `9209ed3` — Added per-rig anatomical landmark profiles (`pack` vs `classic`), tightened TPS arm warp (`pose_warp=0.92`, `smoothing=120`) to prevent shirt bleed onto bare forearms, and streamlined AI Camera Booth to a strict 2-step **Front + Back A-Pose** capture.
-- Latest — Added synchronized **0%-overlap Front/Back Atlas UV remapping** in `fbx_mesh.py` and `app.js`, completely eliminating multi-triangle UV stacking artifacts on `Male 1–4`, `Female 1–4`, and `Classic Male`.
+- `36ebd02` — Added synchronized **0%-overlap Front/Back Atlas UV remapping** in `fbx_mesh.py` and `app.js`, completely eliminating multi-triangle UV stacking artifacts on `Male 1–4`, `Female 1–4`, and `Classic Male`.
+- Latest — Articulated Male/Female pack geometry & Atlas UVs into a true **24° A-Pose** matching the user's A-Pose 1-to-1, enforced exact head-to-toe frame-fit scaling in `compute_auto_align()`, and excluded facial landmarks from body TPS warping so the face stays 100% undistorted.

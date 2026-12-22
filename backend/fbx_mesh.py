@@ -100,11 +100,13 @@ def _apply_pack_apose(verts: np.ndarray, angle_deg: float = 24.0) -> np.ndarray:
     piv_x, piv_y = 0.165, 1.415
 
     for sign in (1.0, -1.0):
-        # Smooth arm mask: outside torso (|x| >= 0.145 -> 0.175) and within arm Y band [0.72, 1.46]
+        # Smooth arm mask: cleanly separates arms from torso AND robe/hips skirt
+        # At shoulder (y=1.38) arm starts at |x|=0.155; at hip/wrist (y=0.85) arm starts at |x|=0.188
         sx = out[:, 0] * sign
         sy = out[:, 1]
-        in_y = (sy >= 0.72) & (sy <= 1.46)
-        w_x = np.clip((sx - 0.145) / 0.030, 0.0, 1.0)
+        in_y = (sy >= 0.76) & (sy <= 1.46)
+        x_thresh = 0.155 + np.clip((1.35 - sy) / 0.50, 0.0, 1.0) * 0.036
+        w_x = np.clip((sx - x_thresh) / 0.024, 0.0, 1.0)
         w_y_top = np.clip((1.46 - sy) / 0.055, 0.0, 1.0)
         w = np.where(in_y, w_x * w_y_top, 0.0)
         mask = w > 0.001
