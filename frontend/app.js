@@ -360,12 +360,36 @@ function buildAtlasUVsForMesh(mesh, isPackRig = true) {
 
   mesh.userData.origUv = new Float32Array(uvAttr.array);
 
-  // Transform rest-pose local vertices into canonical normalized 1.73m world space
-  // and rotate ONLY exact FBX-skinned arm vertices by +/-24 deg (matches backend/fbx_mesh.py 1-to-1)
+  // Transform rest-pose local vertices into canonical 1.73m normalized space
+  // (using the EXACT same min/max normalization as backend/fbx_mesh.py so UVs align to 0.0001m!)
   mesh.updateWorldMatrix(true, false);
   const matW = mesh.matrixWorld;
   const count = posAttr.count;
   const atlasUv = new Float32Array(count * 2);
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  const tmp = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    tmp.fromBufferAttribute(posAttr, i).applyMatrix4(matW);
+    if (tmp.x < minX) minX = tmp.x;
+    if (tmp.x > maxX) maxX = tmp.x;
+    if (tmp.y < minY) minY = tmp.y;
+    if (tmp.y > maxY) maxY = tmp.y;
+    if (tmp.z < minZ) minZ = tmp.z;
+    if (tmp.z > maxZ) maxZ = tmp.z;
+  }
+  const hSpan = maxY - minY;
+  const nScale = hSpan > 1e-4 ? 1.73 / hSpan : 1.0;
+  const cx = 0.5 * (minX + maxX);
+  const cz = 0.5 * (minZ + maxZ);
+
+  const normVert = (outV, idx) => {
+    outV.fromBufferAttribute(posAttr, idx).applyMatrix4(matW);
+    outV.set((outV.x - cx) * nScale, (outV.y - minY) * nScale, (outV.z - cz) * nScale);
+    return applyPackAPoseToPoint(outV, getVertexArmSign(mesh, idx, isPackRig));
+  };
 
   const PROJ_X_MIN = -0.48;
   const PROJ_X_MAX = 0.48;
@@ -380,9 +404,9 @@ function buildAtlasUVsForMesh(mesh, isPackRig = true) {
   const fn = new THREE.Vector3();
 
   for (let i = 0; i < count; i += 3) {
-    applyPackAPoseToPoint(v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW), getVertexArmSign(mesh, i, isPackRig));
-    applyPackAPoseToPoint(v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW), getVertexArmSign(mesh, i + 1, isPackRig));
-    applyPackAPoseToPoint(v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW), getVertexArmSign(mesh, i + 2, isPackRig));
+    normVert(v0, i);
+    normVert(v1, i + 1);
+    normVert(v2, i + 2);
 
     e1.subVectors(v1, v0);
     e2.subVectors(v2, v0);
