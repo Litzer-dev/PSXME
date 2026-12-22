@@ -18,6 +18,9 @@ const state = {
   faceViews: {},
   bakedBlobUrl: null,
   bakedBlob: null,
+  activeScanId: null,
+  activeScanName: null,
+  galleryGender: 'male',
   animMode: 'idle',
   isBaking: false,
   bakeTimer: null,
@@ -973,6 +976,8 @@ async function applyUploadedPhotoResult(side, labelName, data) {
 
   setActiveSide(side);
   btnBake.disabled = false;
+  $('btnSaveGallery').disabled = false;
+  $('btnGalSaveNew').disabled = false;
   await bakeTextureNow();
 }
 
@@ -1924,8 +1929,280 @@ $('btnFaceCam').addEventListener('click', () => openBooth('face'));
 $('btnCloseBooth').addEventListener('click', closeBooth);
 $('btnManualSnap').addEventListener('click', captureBoothPhoto);
 
+// ---------- Saved Scans Gallery (Male / Female) ----------
+const galleryModal = $('galleryModal');
+const galleryGrid = $('galleryGrid');
+
+function setGalleryTab(gender) {
+  state.galleryGender = gender === 'female' ? 'female' : 'male';
+  document.querySelectorAll('[data-gal-gender]').forEach((btn) => {
+    const active = btn.dataset.galGender === state.galleryGender;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  refreshGallery();
+}
+
+document.querySelectorAll('[data-gal-gender]').forEach((btn) => {
+  btn.addEventListener('click', () => setGalleryTab(btn.dataset.galGender));
+});
+
+async function refreshGalleryCounts() {
+  try {
+    const res = await fetch('/api/gallery');
+    if (!res.ok) return;
+    const data = await res.json();
+    $('galleryCount').textContent = String(data.counts.total);
+    $('galMaleCount').textContent = String(data.counts.male);
+    $('galFemaleCount').textContent = String(data.counts.female);
+  } catch {
+    // ignore
+  }
+}
+
+async function refreshGallery() {
+  const res = await fetch(`/api/gallery?gender=${state.galleryGender}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  $('galleryCount').textContent = String(data.counts.total);
+  $('galMaleCount').textContent = String(data.counts.male);
+  $('galFemaleCount').textContent = String(data.counts.female);
+
+  const hasPhotos = Boolean(state.photos.front.id || state.photos.back.id);
+  $('btnGalSaveNew').disabled = !hasPhotos;
+  $('btnGalUpdateActive').hidden = !(hasPhotos && state.activeScanId);
+
+  if (!data.items.length) {
+    galleryGrid.innerHTML = `<div class="gallery-empty">No saved ${state.galleryGender} scans yet. Capture or upload photos and click Save Current.</div>`;
+    return;
+  }
+
+  galleryGrid.innerHTML = '';
+  for (const item of data.items) {
+    const card = document.createElement('div');
+    card.className = 'scan-card' + (item.id === state.activeScanId ? ' is-active-scan' : '');
+
+    const img = document.createElement('img');
+    img.className = 'scan-thumb';
+    img.src = item.thumb_url;
+    img.alt = item.name;
+
+    const body = document.createElement('div');
+    body.className = 'scan-body';
+
+    const title = document.createElement('div');
+    title.className = 'scan-title';
+    title.textContent = item.name;
+    title.title = item.name;
+
+    const meta = document.createElement('div');
+    meta.className = 'scan-meta';
+    const dt = new Date((item.updated_at || item.created_at) * 1000);
+    meta.innerHTML = `<span>${item.rig_id.replace('_', ' ')}</span><span>${dt.toLocaleDateString()}</span>`;
+
+    const actions = document.createElement('div');
+    actions.className = 'scan-actions';
+
+    const btnLoad = document.createElement('button');
+    btnLoad.className = 'btn btn-primary';
+    btnLoad.type = 'button';
+    btnLoad.textContent = 'Load / Edit';
+    btnLoad.addEventListener('click', () => loadScanFromGallery(item.id));
+
+    const btnRename = document.createElement('button');
+    btnRename.className = 'btn btn-ghost';
+    btnRename.type = 'button';
+    btnRename.textContent = 'Rename';
+    btnRename.addEventListener('click', async () => {
+      const next = prompt('Rename scan:', item.name);
+      if (!next || !next.trim()) return;
+      await fetch(`/api/gallery/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: next.trim() }),
+      });
+      if (state.activeScanId === item.id) state.activeScanName = next.trim();
+      refreshGallery();
+    });
+
+    const btnDel = document.createElement('button');
+    btnDel.className = 'btn btn-danger';
+    btnDel.type = 'button';
+    btnDel.textContent = 'Del';
+    btnDel.addEventListener('click', async () => {
+      if (!confirm(`Delete "${item.name}" from gallery?`)) return;
+      await fetch(`/api/gallery/${item.id}`, { method: 'DELETE' });
+      if (state.activeScanId === item.id) {
+        state.activeScanId = null;
+        state.activeScanName = null;
+      }
+      refreshGallery();
+    });
+
+    actions.append(btnLoad, btnRename, btnDel);
+    body.append(title, meta, actions);
+    card.append(img, body);
+    galleryGrid.appendChild(card);
+  }
+}
+
+async function saveCurrentToGallery(overwriteActive = false) {
+  if (!state.photos.front.id && !state.photos.back.id) return;
+  const gender = $('selScanGender').value || (state.rigId.startsWith('female') ? 'female' : 'male');
+  const rawName = $('inpScanName').value.trim();
+  const name = rawName || (overwriteActive && state.activeScanName) || `${state.rigInfo?.rig_name || state.rigId} Scan`;
+
+  // Capture crisp thumbnail directly from the live PSX 3D viewport
+  renderer.render(scene, camera);
+  const thumbDataUrl = glCanvas.toDataURL('image/png');
+
+  setStatus('Saving scan to gallery...');
+  const payload = {
+    scan_id: overwriteActive ? state.activeScanId : null,
+    name,
+    gender,
+    rig_id: state.rigId,
+    front_id: state.photos.front.id,
+    back_id: state.photos.back.id,
+    face_id: state.faceId,
+    face_views: state.faceViews,
+    front_align: state.photos.front.align,
+    back_align: state.photos.back.align,
+    style: collectStyleParams(),
+    hair_style: $('selHairStyle').value,
+    thumb_data_url: thumbDataUrl,
+  };
+
+  try {
+    const res = await fetch('/api/gallery/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`Save failed (${res.status})`);
+    const saved = await res.json();
+    state.activeScanId = saved.id;
+    state.activeScanName = saved.name;
+    $('inpScanName').value = saved.name;
+    setStatus(`Saved "${saved.name}" to ${saved.gender} gallery`);
+    setGalleryTab(saved.gender);
+  } catch (err) {
+    console.error(err);
+    setStatus(`Save error: ${err.message}`);
+  }
+}
+
+function applySavedStyleControls(s, hairStyle) {
+  if (!s) return;
+  if (s.tex_res != null) $('selTexRes').value = String(s.tex_res);
+  if (s.color_bits != null) $('selColorBits').value = String(s.color_bits);
+  if (s.palette_colors != null) $('selPalette').value = String(s.palette_colors);
+  const map = [
+    ['dither_strength', 'rngDither', 'valDither'],
+    ['contrast', 'rngContrast', 'valContrast'],
+    ['saturation', 'rngSaturation', 'valSaturation'],
+    ['sharpen', 'rngSharpen', 'valSharpen'],
+    ['face_boost', 'rngFaceBoost', 'valFaceBoost'],
+    ['shadow_lift', 'rngShadowLift', 'valShadowLift'],
+    ['denoise', 'rngDenoise', 'valDenoise'],
+    ['seam_blend', 'rngSeam', 'valSeam'],
+  ];
+  for (const [key, rngId, outId] of map) {
+    if (s[key] != null) {
+      $(rngId).value = String(s[key]);
+      $(outId).textContent = parseFloat(s[key]).toFixed(2);
+    }
+  }
+  if (s.edge_inset != null) {
+    $('rngEdgeInset').value = String(s.edge_inset);
+    $('valEdgeInset').textContent = `${s.edge_inset}px`;
+  }
+  if (hairStyle) $('selHairStyle').value = hairStyle;
+}
+
+async function loadScanFromGallery(scanId) {
+  setStatus('Loading saved scan...');
+  try {
+    const res = await fetch(`/api/gallery/${scanId}/load`, { method: 'POST' });
+    if (!res.ok) throw new Error(`Load failed (${res.status})`);
+    const data = await res.json();
+    const meta = data.meta;
+
+    const loadImg = (url) =>
+      url
+        ? new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = reject;
+            im.src = url + '?t=' + Date.now();
+          })
+        : Promise.resolve(null);
+
+    const [fImg, bImg] = await Promise.all([
+      loadImg(data.front_preview_url),
+      loadImg(data.back_preview_url),
+    ]);
+
+    state.activeScanId = meta.id;
+    state.activeScanName = meta.name;
+    state.photos.front = {
+      id: data.front_id,
+      img: fImg,
+      align: { ...defaultAlign(), ...(meta.front_align || {}) },
+      autoAlign: { ...defaultAlign(), ...(meta.front_align || {}) },
+    };
+    state.photos.back = {
+      id: data.back_id,
+      img: bImg,
+      align: { ...defaultAlign(), ...(meta.back_align || {}) },
+      autoAlign: { ...defaultAlign(), ...(meta.back_align || {}) },
+    };
+    state.faceId = data.face_id || null;
+    state.faceViews = data.face_views || {};
+
+    $('dropFront').classList.toggle('has-photo', Boolean(data.front_id));
+    $('frontState').textContent = data.front_id ? `${meta.name} (front)` : 'Drop or click';
+    $('dropBack').classList.toggle('has-photo', Boolean(data.back_id));
+    $('backState').textContent = data.back_id ? `${meta.name} (back)` : 'Drop or click';
+
+    applySavedStyleControls(meta.style, meta.hair_style);
+    btnBake.disabled = false;
+    $('btnSaveGallery').disabled = false;
+    $('btnGalSaveNew').disabled = false;
+
+    galleryModal.hidden = true;
+
+    // Switch rig if needed, then bake
+    const targetRig = meta.rig_id || 'male_1';
+    $('selRigModel').value = targetRig;
+    setActiveSide(data.front_id ? 'front' : 'back');
+    await loadCharacterRig(targetRig);
+    setStatus(`Loaded "${meta.name}" — ready to edit, play WASD, or export`);
+  } catch (err) {
+    console.error(err);
+    setStatus(`Load error: ${err.message}`);
+  }
+}
+
+function openGalleryModal() {
+  const defaultGender = state.rigId.startsWith('female') ? 'female' : 'male';
+  $('selScanGender').value = defaultGender;
+  if (state.activeScanName) $('inpScanName').value = state.activeScanName;
+  galleryModal.hidden = false;
+  setGalleryTab(defaultGender);
+}
+
+$('btnOpenGallery').addEventListener('click', openGalleryModal);
+$('btnSaveGallery').addEventListener('click', openGalleryModal);
+$('btnCloseGallery').addEventListener('click', () => {
+  galleryModal.hidden = true;
+});
+$('btnGalSaveNew').addEventListener('click', () => saveCurrentToGallery(false));
+$('btnGalUpdateActive').addEventListener('click', () => saveCurrentToGallery(true));
+
 window.addEventListener('resize', updateViewportResolution);
 
 // Boot
 loadCharacterRig(state.rigId);
+refreshGalleryCounts();
 animate();

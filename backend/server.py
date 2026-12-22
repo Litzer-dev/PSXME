@@ -23,6 +23,14 @@ from PIL import Image
 from pydantic import BaseModel
 
 from .fbx_mesh import load_rig_mesh
+from .gallery_store import (
+    delete_scan,
+    get_thumb_bytes,
+    list_scans,
+    load_scan_assets,
+    save_scan,
+    update_scan_meta,
+)
 from .hair_sculpt import estimate_hair_profile
 from .hardware import HARDWARE
 from .photo_prep import (
@@ -223,6 +231,27 @@ class BakeRequest(BaseModel):
 class GifExportRequest(BaseModel):
     frames: list[str]
     fps: int = 12
+
+
+class GallerySaveRequest(BaseModel):
+    scan_id: Optional[str] = None
+    name: str = "My PSX Scan"
+    gender: str = "male"
+    rig_id: str = DEFAULT_RIG_ID
+    front_id: Optional[str] = None
+    back_id: Optional[str] = None
+    face_id: Optional[str] = None
+    face_views: dict[str, str] = {}
+    front_align: AlignModel = AlignModel()
+    back_align: AlignModel = AlignModel()
+    style: StyleModel = StyleModel()
+    hair_style: str = "auto"
+    thumb_data_url: Optional[str] = None
+
+
+class GalleryPatchRequest(BaseModel):
+    name: Optional[str] = None
+    gender: Optional[str] = None
 
 
 @app.get("/api/system/hardware")
@@ -539,6 +568,113 @@ async def camera_analyze(
     if target_side in FACE_SIDES:
         return analyze_face_frame(frame, target_angle=FACE_SIDES[target_side], session_id=session_id)
     return analyze_camera_frame(frame, target_side=target_side, session_id=session_id)
+
+
+@app.get("/api/gallery")
+def api_gallery_list(gender: Optional[str] = None):
+    items = list_scans(gender=gender)
+    all_items = list_scans(gender=None) if gender else items
+    counts = {
+        "male": sum(1 for x in all_items if x.get("gender") == "male"),
+        "female": sum(1 for x in all_items if x.get("gender") == "female"),
+        "total": len(all_items),
+    }
+    return {"items": items, "counts": counts}
+
+
+@app.post("/api/gallery/save")
+def api_gallery_save(req: GallerySaveRequest):
+    front_entry = PHOTO_STORE.get(req.front_id) if req.front_id else None
+    back_entry = PHOTO_STORE.get(req.back_id) if req.back_id else None
+    face_entry = PHOTO_STORE.get(req.face_id) if req.face_id else None
+    if front_entry is None and back_entry is None:
+        raise HTTPException(status_code=400, detail="Capture or upload at least one photo before saving.")
+
+    face_views_rgba: dict[str, np.ndarray] = {}
+    for angle, pid in (req.face_views or {}).items():
+        ent = PHOTO_STORE.get(pid)
+        if ent is not None:
+            face_views_rgba[angle] = ent["rgba"]
+
+    spec = RIG_CATALOG.get(req.rig_id, RIG_CATALOG[DEFAULT_RIG_ID])
+    gender = req.gender if req.gender in ("male", "female") else spec["gender"]
+
+    meta = save_scan(
+        name=req.name,
+        gender=gender,
+        rig_id=req.rig_id,
+        front_rgba=front_entry["rgba"] if front_entry else None,
+        back_rgba=back_entry["rgba"] if back_entry else None,
+        face_rgba=face_entry["rgba"] if face_entry else None,
+        face_views_rgba=face_views_rgba,
+        front_align=req.front_align.model_dump(),
+        back_align=req.back_align.model_dump(),
+        style=req.style.model_dump(),
+        hair_style=req.hair_style,
+        thumb_data_url=req.thumb_data_url,
+        scan_id=req.scan_id,
+    )
+    return meta
+
+
+@app.post("/api/gallery/{scan_id}/load")
+def api_gallery_load(scan_id: str):
+    loaded = load_scan_assets(scan_id)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    meta, photos, face_views = loaded
+
+    def _cache_rgba(rgba: np.ndarray | None, detect_pose: bool = False) -> str | None:
+        if rgba is None:
+            return None
+        if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
+            PHOTO_STORE.pop(next(iter(PHOTO_STORE)), None)
+        pid = uuid.uuid4().hex[:12]
+        lms = detect_photo_landmarks(rgba) if detect_pose else {}
+        PHOTO_STORE[pid] = {"rgba": rgba, "landmarks": lms}
+        return pid
+
+    front_id = _cache_rgba(photos["front"], detect_pose=True)
+    back_id = _cache_rgba(photos["back"], detect_pose=True)
+    face_id = _cache_rgba(photos["face"], detect_pose=False)
+    fv_ids = {}
+    for angle, arr in face_views.items():
+        pid = _cache_rgba(arr, detect_pose=False)
+        if pid:
+            fv_ids[angle] = pid
+
+    return {
+        "meta": meta,
+        "front_id": front_id,
+        "back_id": back_id,
+        "face_id": face_id,
+        "face_views": fv_ids,
+        "front_preview_url": f"/api/photo/{front_id}/preview" if front_id else None,
+        "back_preview_url": f"/api/photo/{back_id}/preview" if back_id else None,
+    }
+
+
+@app.get("/api/gallery/{scan_id}/thumb")
+def api_gallery_thumb(scan_id: str):
+    raw = get_thumb_bytes(scan_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return Response(content=raw, media_type="image/png")
+
+
+@app.patch("/api/gallery/{scan_id}")
+def api_gallery_patch(scan_id: str, req: GalleryPatchRequest):
+    meta = update_scan_meta(scan_id, name=req.name, gender=req.gender)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return meta
+
+
+@app.delete("/api/gallery/{scan_id}")
+def api_gallery_delete(scan_id: str):
+    if not delete_scan(scan_id):
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return {"deleted": True, "id": scan_id}
 
 
 @app.post("/api/export/gif")

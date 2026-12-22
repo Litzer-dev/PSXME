@@ -23,7 +23,9 @@
     </div>
     <div class="topbar-status">
       <span id="hwBadge" class="hud-chip" title="Detected hardware accelerator">Detecting GPU...</span>
-      <span id="statusText" class="status-text">Loading male_casual.fbx rig...</span>
+      <span id="statusText" class="status-text">Loading rig...</span>
+      <button id="btnOpenGallery" class="btn btn-secondary" type="button">Gallery (<span id="galleryCount">0</span>)</button>
+      <button id="btnSaveGallery" class="btn btn-secondary" type="button" disabled>Save to Gallery</button>
       <button id="btnBake" class="btn btn-primary" disabled>Bake PSX Texture</button>
     </div>
   </header>
@@ -382,6 +384,43 @@
             <button id="btnManualSnap" class="btn btn-primary" type="button">Snap now</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved Scans Gallery Modal (Male & Female) -->
+  <div id="galleryModal" class="booth-modal" hidden role="dialog" aria-modal="true" aria-label="Saved PSX Scans Gallery">
+    <div class="gallery-dialog">
+      <div class="booth-header">
+        <div>
+          <h2>Saved Scans Gallery</h2>
+          <p class="booth-sub">Reuse, edit, rename, or delete your saved PSX character scans.</p>
+        </div>
+        <button id="btnCloseGallery" class="btn btn-ghost" type="button">Close</button>
+      </div>
+
+      <div class="gallery-toolbar">
+        <div class="gallery-tabs" role="tablist" aria-label="Gallery gender filter">
+          <button class="tab-btn is-active" data-gal-gender="male" role="tab" aria-selected="true">
+            Male (<span id="galMaleCount">0</span>)
+          </button>
+          <button class="tab-btn" data-gal-gender="female" role="tab" aria-selected="false">
+            Female (<span id="galFemaleCount">0</span>)
+          </button>
+        </div>
+        <div class="gallery-save-bar">
+          <input type="text" id="inpScanName" class="text-input" placeholder="Scan name (e.g. Jordan Casual)" maxlength="60" />
+          <select id="selScanGender" class="compact-select" aria-label="Save under gender">
+            <option value="male">Male</option>
+            <option value="female">Female</option>
+          </select>
+          <button id="btnGalSaveNew" class="btn btn-primary" type="button" disabled>Save Current</button>
+          <button id="btnGalUpdateActive" class="btn btn-secondary" type="button" hidden>Update Loaded</button>
+        </div>
+      </div>
+
+      <div id="galleryGrid" class="gallery-grid">
+        <div class="gallery-empty">No saved scans in this category yet.</div>
       </div>
     </div>
   </div>

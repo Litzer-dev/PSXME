@@ -32,10 +32,12 @@ PSXME/
 │   └── man_tex.png          # Legacy reference texture
 ├── models/
 │   └── hair_segmenter.tflite# Auto-downloaded (~781 KB, gitignored) MediaPipe Hair Segmenter
+├── gallery/                 # Persistent local saved scans (gitignored; per-scan meta.json, PNGs, thumb.png)
 ├── backend/
 │   ├── __init__.py
 │   ├── hardware.py          # Cross-platform GPU detection (CUDA, DirectML, ROCm, Metal/CoreML, CPU)
 │   ├── fbx_mesh.py          # Binary FBX 7400 parser, UV-to-3D lookup tables, rig silhouettes
+│   ├── gallery_store.py     # Persistent disk gallery CRUD (Male/Female saved scans, thumbnails, reload)
 │   ├── photo_prep.py        # rembg cutout + edge refinement, MediaPipe Heavy pose align, TPS warp, FaceMesh crop
 │   ├── pose_tracker.py      # Real-time webcam body & FaceMesh yaw/pitch tracking + burst sharpness scorer
 │   ├── hair_sculpt.py       # MediaPipe Hair Segmenter + tapered low-poly PSX hairstyle mesh generator
@@ -178,6 +180,12 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 | `POST /api/bake` | Bakes and returns `256×256` PSX texture PNG from front/back/face views + style params |
 | `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, color, and tapered PSX hair mesh |
 | `POST /api/export/gif` | Encodes base64 viewport frames into a loopable palette-optimized `.gif` |
+| `GET /api/gallery` | Lists saved scans (optional `?gender=male\|female`) and returns Male/Female/Total counts |
+| `POST /api/gallery/save` | Saves or updates a scan (photos, rig, alignment, PSX style, hair style, 3D thumbnail) in `gallery/` |
+| `POST /api/gallery/{scan_id}/load` | Reloads saved scan photos into `PHOTO_STORE` and returns full metadata for editing/re-baking |
+| `GET /api/gallery/{scan_id}/thumb` | Serves the saved scan's PSX 3D thumbnail PNG |
+| `PATCH /api/gallery/{scan_id}` | Renames a saved scan or changes its Male/Female category |
+| `DELETE /api/gallery/{scan_id}` | Permanently deletes a saved scan folder from `gallery/` |
 
 ---
 
@@ -224,4 +232,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `9209ed3` — Added per-rig anatomical landmark profiles (`pack` vs `classic`), tightened TPS arm warp (`pose_warp=0.92`, `smoothing=120`) to prevent shirt bleed onto bare forearms, and streamlined AI Camera Booth to a strict 2-step **Front + Back A-Pose** capture.
 - `36ebd02` — Added synchronized **0%-overlap Front/Back Atlas UV remapping** in `fbx_mesh.py` and `app.js`, completely eliminating multi-triangle UV stacking artifacts on `Male 1–4`, `Female 1–4`, and `Classic Male`.
 - `79c4051` / `aaff78a` / `20777b6` — Articulated Male/Female pack geometry & Atlas UVs into a true **24° A-Pose**, added `mixamo.applyAPose()` for 3D A-pose preview, enforced exact head-to-toe frame-fit scaling, and excluded facial landmarks from body TPS warping.
-- Latest — Replaced heuristic arm-width thresholds with exact **FBX Skin Cluster / `skinIndex` bone weights** (`UpperArm/LowerArm/Hand L & R`) in both `fbx_mesh.py` and `app.js`, guaranteeing spotless 24° A-pose silhouettes across all 8 Male & Female outfits (coats, robes, dresses) with zero hip/skirt distortion.
+- `7c4ce4d` / `b0c126a` — Replaced heuristic arm-width thresholds with exact FBX Skin Cluster / `skinIndex` bone weights (`UpperArm/LowerArm/Hand L & R`) and fixed 8.2 cm vertical UV offset in `buildAtlasUVsForMesh()`.
+- Latest — Added persistent **Saved Scans Gallery** (`backend/gallery_store.py`, `/api/gallery/*`, Male & Female tabs) to save, browse, reload/edit, update, rename, and delete PSX character scans across sessions.
