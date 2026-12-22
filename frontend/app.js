@@ -24,7 +24,7 @@ const state = {
 };
 
 function defaultAlign() {
-  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false, pose_warp: 0.75 };
+  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false, pose_warp: 0.92 };
 }
 
 // ---------- DOM refs ----------
@@ -1705,11 +1705,7 @@ async function captureBoothPhoto() {
 
   if (side === 'front' && !booth.capturedSides.has('back')) {
     setBoothSide('back');
-    boothGuidance.textContent = 'Front captured! Turn around for your back photo...';
-    boothGuidance.classList.remove('is-ready');
-  } else if (side === 'back' && !booth.capturedSides.has('face')) {
-    setBoothSide('face');
-    boothGuidance.textContent = 'Back captured! Step closer to scan LEFT & RIGHT head sides...';
+    boothGuidance.textContent = 'Front A-pose captured! Turn around in an A-pose for back photo...';
     boothGuidance.classList.remove('is-ready');
   } else {
     closeBooth();

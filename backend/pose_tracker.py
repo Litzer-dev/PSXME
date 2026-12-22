@@ -379,10 +379,28 @@ def analyze_camera_frame(
         is_front_facing if target_side == "front" else (not is_front_facing)
     )
 
-    # 4. Relaxed A-pose check (level shoulders, arms down & not raised above shoulders)
-    shoulders_level = abs(ls_y - rs_y) <= 0.065
-    arms_down = (lw_y > ls_y + 0.05) and (rw_y > rs_y + 0.05)
-    pose_ok = shoulders_level and arms_down
+    # 4. Accurate A-Pose check:
+    #    - Level shoulders & hips
+    #    - Arms straight & angled cleanly away from torso (10..42 degrees) so arms never overlap torso shirt!
+    #    - Wrists below elbows and outside hips
+    le_x, le_y, _ = pt(L_ELBOW)
+    re_x, re_y, _ = pt(R_ELBOW)
+    shoulders_level = abs(ls_y - rs_y) <= 0.055
+    hips_level = abs(lh_y - rh_y) <= 0.06
+    arms_down = (lw_y > le_y + 0.03) and (rw_y > re_y + 0.03) and (le_y > ls_y + 0.03) and (re_y > rs_y + 0.03)
+
+    # Measure arm abduction angle from straight down (0 deg = glued to side, 25 deg = ideal A-pose, 90 deg = T-pose)
+    def arm_angle_deg(sx, sy, wx, wy):
+        dx = abs(wx - sx)
+        dy = max(wy - sy, 1e-4)
+        return math.degrees(math.atan2(dx, dy))
+
+    l_ang = arm_angle_deg(ls_x, ls_y, lw_x, lw_y)
+    r_ang = arm_angle_deg(rs_x, rs_y, rw_x, rw_y)
+    arms_too_close = (l_ang < 8.0) or (r_ang < 8.0)
+    arms_too_wide = (l_ang > 44.0) or (r_ang > 44.0)
+    arms_apose = arms_down and (not arms_too_close) and (not arms_too_wide)
+    pose_ok = shoulders_level and hips_level and arms_apose
 
     # 5. Stillness check (average motion of torso + wrists + ankles across frames)
     cur_vec = np.array([[lms[i].x, lms[i].y] for i in KEY_INDICES], dtype=np.float32)
@@ -424,7 +442,12 @@ def analyze_camera_frame(
         else:
             guidance = "Turn around so your back faces the camera"
     elif not pose_ok:
-        guidance = "Keep shoulders level and arms slightly out in an A-pose"
+        if not arms_down or arms_too_wide:
+            guidance = "Lower your arms slightly into a relaxed A-pose"
+        elif arms_too_close:
+            guidance = "Hold arms slightly away from your sides (A-pose)"
+        else:
+            guidance = "Keep shoulders and hips level"
     elif not light_ok:
         guidance = "Add a little more light" if brightness < 42 else "Reduce harsh backlight"
     elif not sharp_ok:

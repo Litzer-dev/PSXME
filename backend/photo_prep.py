@@ -45,27 +45,50 @@ LM_R_KNEE = 26
 LM_L_ANKLE = 27
 LM_R_ANKLE = 28
 
-# Exact anatomical anchor positions of male_casual.fbx in world (X, Y) meters
-# Measured directly from male_casual.fbx + man_tex.png UV-to-3D lookup map
-RIG_WORLD_LANDMARKS = {
-    LM_NOSE: (0.000, 1.5585),
-    LM_L_EYE: (0.0265, 1.5985),
-    LM_R_EYE: (-0.0265, 1.5985),
-    LM_MOUTH_L: (0.020, 1.5344),
-    LM_MOUTH_R: (-0.020, 1.5344),
-    LM_L_SHOULDER: (0.185, 1.375),
-    LM_R_SHOULDER: (-0.185, 1.375),
-    LM_L_ELBOW: (0.255, 1.105),
-    LM_R_ELBOW: (-0.255, 1.105),
-    LM_L_WRIST: (0.295, 0.840),
-    LM_R_WRIST: (-0.295, 0.840),
-    LM_L_HIP: (0.105, 0.910),
-    LM_R_HIP: (-0.105, 0.910),
-    LM_L_KNEE: (0.108, 0.485),
-    LM_R_KNEE: (-0.108, 0.485),
-    LM_L_ANKLE: (0.115, 0.085),
-    LM_R_ANKLE: (-0.115, 0.085),
+# Exact anatomical anchor positions in normalized 1.73m world (X, Y) meters
+# 'pack'    = PSX Male Pack (Male 1-4) & PSX Female Pack (Female 1-4) — narrower tucked arms & stance
+# 'classic' = Legacy male_casual.fbx — wider A-pose arms & stance
+RIG_LANDMARK_PROFILES: dict[str, dict[int, tuple[float, float]]] = {
+    "pack": {
+        LM_NOSE: (0.000, 1.560),
+        LM_L_EYE: (0.025, 1.595),
+        LM_R_EYE: (-0.025, 1.595),
+        LM_MOUTH_L: (0.019, 1.530),
+        LM_MOUTH_R: (-0.019, 1.530),
+        LM_L_SHOULDER: (0.172, 1.400),
+        LM_R_SHOULDER: (-0.172, 1.400),
+        LM_L_ELBOW: (0.202, 1.135),
+        LM_R_ELBOW: (-0.202, 1.135),
+        LM_L_WRIST: (0.208, 0.885),
+        LM_R_WRIST: (-0.208, 0.885),
+        LM_L_HIP: (0.098, 0.945),
+        LM_R_HIP: (-0.098, 0.945),
+        LM_L_KNEE: (0.092, 0.505),
+        LM_R_KNEE: (-0.092, 0.505),
+        LM_L_ANKLE: (0.092, 0.085),
+        LM_R_ANKLE: (-0.092, 0.085),
+    },
+    "classic": {
+        LM_NOSE: (0.000, 1.5585),
+        LM_L_EYE: (0.0265, 1.5985),
+        LM_R_EYE: (-0.0265, 1.5985),
+        LM_MOUTH_L: (0.020, 1.5344),
+        LM_MOUTH_R: (-0.020, 1.5344),
+        LM_L_SHOULDER: (0.185, 1.375),
+        LM_R_SHOULDER: (-0.185, 1.375),
+        LM_L_ELBOW: (0.255, 1.105),
+        LM_R_ELBOW: (-0.255, 1.105),
+        LM_L_WRIST: (0.295, 0.840),
+        LM_R_WRIST: (-0.295, 0.840),
+        LM_L_HIP: (0.105, 0.910),
+        LM_R_HIP: (-0.105, 0.910),
+        LM_L_KNEE: (0.108, 0.485),
+        LM_R_KNEE: (-0.108, 0.485),
+        LM_L_ANKLE: (0.115, 0.085),
+        LM_R_ANKLE: (-0.115, 0.085),
+    },
 }
+RIG_WORLD_LANDMARKS = RIG_LANDMARK_PROFILES["pack"]
 
 
 @dataclass
@@ -75,7 +98,7 @@ class AlignParams:
     offset_y: float = 0.0      # Normalized canvas units (-1..1)
     stretch_x: float = 1.0     # Horizontal width adjustment (0.6..1.5)
     flip_x: bool = False
-    pose_warp: float = 0.75    # 0.0 = rigid align only, 1.0 = full TPS body landmark warp
+    pose_warp: float = 0.92    # 0.0 = rigid align only, 1.0 = exact TPS joint lock to rig
 
 
 def _get_rembg_session(model_name: str):
@@ -199,10 +222,11 @@ def detect_photo_landmarks(rgba: np.ndarray) -> dict[int, tuple[float, float, fl
     return out
 
 
-def _get_rig_canvas_landmarks(is_back: bool) -> dict[int, tuple[float, float]]:
-    """Project male_casual.fbx anatomical anchors into (CANVAS_W, CANVAS_H) pixel space."""
+def _get_rig_canvas_landmarks(is_back: bool, profile: str = "pack") -> dict[int, tuple[float, float]]:
+    """Project the active rig's anatomical anchors into (CANVAS_W, CANVAS_H) pixel space."""
+    table = RIG_LANDMARK_PROFILES.get(profile, RIG_LANDMARK_PROFILES["pack"])
     res: dict[int, tuple[float, float]] = {}
-    for idx, (wx, wy) in RIG_WORLD_LANDMARKS.items():
+    for idx, (wx, wy) in table.items():
         cx, cy = world_to_canvas(np.array([wx]), np.array([wy]), is_back=is_back)
         res[idx] = (float(cx[0]), float(cy[0]))
     return res
@@ -213,8 +237,9 @@ def compute_auto_align(
     rig_bounds: dict,
     landmarks: dict[int, tuple[float, float, float]] | None = None,
     is_back: bool = False,
+    rig_profile: str = "pack",
 ) -> AlignParams:
-    """Compute pose-guided auto-alignment placing head/shoulders/hips/ankles onto male_casual.fbx."""
+    """Compute pose-guided auto-alignment placing head/shoulders/hips/ankles onto the active rig."""
     h, w = rgba.shape[:2]
     base_scale = CANVAS_H / float(h)
 
@@ -222,7 +247,7 @@ def compute_auto_align(
     if landmarks:
         needed = [LM_L_SHOULDER, LM_R_SHOULDER, LM_L_ANKLE, LM_R_ANKLE]
         if all(idx in landmarks and landmarks[idx][2] >= 0.35 for idx in needed):
-            rig_lm = _get_rig_canvas_landmarks(is_back=is_back)
+            rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
 
             # Vertical span: shoulders (or nose if visible) to ankles
             sh_y_src = 0.5 * (landmarks[LM_L_SHOULDER][1] + landmarks[LM_R_SHOULDER][1])
@@ -265,7 +290,7 @@ def compute_auto_align(
                 offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
                 stretch_x=round(stretch_x, 3),
                 flip_x=False,
-                pose_warp=0.75,
+                pose_warp=0.92,
             )
 
     # 2. Fallback: alpha silhouette bounding box alignment
@@ -307,7 +332,7 @@ def compute_auto_align(
         offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
         stretch_x=round(stretch_x, 3),
         flip_x=False,
-        pose_warp=0.75,
+        pose_warp=0.92,
     )
 
 
@@ -340,7 +365,7 @@ def _apply_tps_pose_warp(
     ctrl_disp = np.vstack([src_canvas_pts - blended_dst, np.zeros_like(corners)])
 
     # Inverse mapping (dst -> src) for cv2.remap evaluated on a fast 48x96 coarse grid
-    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=320.0)
+    rbf = RBFInterpolator(ctrl_dst, ctrl_disp, kernel="thin_plate_spline", smoothing=120.0)
 
     gw, gh = 48, 96
     gx = np.linspace(0, CANVAS_W - 1, gw, dtype=np.float32)
@@ -373,8 +398,9 @@ def render_aligned_canvas(
     align: AlignParams,
     landmarks: dict[int, tuple[float, float, float]] | None = None,
     is_back: bool = False,
+    rig_profile: str = "pack",
 ) -> np.ndarray:
-    """Warp the segmented RGBA photo onto the (CANVAS_H, CANVAS_W) rig canvas, optionally applying TPS pose fit."""
+    """Warp the segmented RGBA photo onto the (CANVAS_H, CANVAS_W) rig canvas, applying per-rig TPS pose fit."""
     src = cv2.flip(rgba, 1) if align.flip_x else rgba
     h, w = src.shape[:2]
 
@@ -400,7 +426,7 @@ def render_aligned_canvas(
 
     # Apply smooth pose-guided TPS warp if landmarks are available and pose_warp > 0
     if landmarks and align.pose_warp > 0.01:
-        rig_lm = _get_rig_canvas_landmarks(is_back=is_back)
+        rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
         src_pts = []
         dst_pts = []
         for idx, (lx, ly, vis) in landmarks.items():

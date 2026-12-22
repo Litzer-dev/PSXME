@@ -266,6 +266,10 @@ def get_silhouette(side: str, rig_id: str = DEFAULT_RIG_ID):
     return Response(content=sil[side], media_type="image/png")
 
 
+def _rig_profile(rig_id: str | None) -> str:
+    return "classic" if rig_id == "male_casual" else "pack"
+
+
 def _store_and_align_photo(
     raw_bytes: bytes, side: str, remove_bg: bool, cutout_model: str, rig_id: str = DEFAULT_RIG_ID
 ) -> dict:
@@ -277,7 +281,9 @@ def _store_and_align_photo(
     rig_data, _ = get_rig(rig_id)
     landmarks = detect_photo_landmarks(rgba)
     is_back = side == "back"
-    auto_align = compute_auto_align(rgba, rig_data.rig_bounds, landmarks=landmarks, is_back=is_back)
+    auto_align = compute_auto_align(
+        rgba, rig_data.rig_bounds, landmarks=landmarks, is_back=is_back, rig_profile=_rig_profile(rig_id)
+    )
 
     if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
         oldest_key = next(iter(PHOTO_STORE))
@@ -398,6 +404,7 @@ def bake_texture(req: BakeRequest):
     if front_entry is None and back_entry is None:
         raise HTTPException(status_code=400, detail="Upload at least a front or back photo first.")
 
+    profile = _rig_profile(req.rig_id)
     front_canvas = None
     if front_entry is not None:
         front_canvas = render_aligned_canvas(
@@ -412,6 +419,7 @@ def bake_texture(req: BakeRequest):
             ),
             landmarks=front_entry["landmarks"],
             is_back=False,
+            rig_profile=profile,
         )
 
     back_canvas = None
@@ -428,6 +436,7 @@ def bake_texture(req: BakeRequest):
             ),
             landmarks=back_entry["landmarks"],
             is_back=True,
+            rig_profile=profile,
         )
 
     style = PSXStyleParams(
@@ -476,6 +485,7 @@ def fit_hair_mesh(req: BakeRequest):
     front_entry = PHOTO_STORE.get(req.front_id) if req.front_id else None
     back_entry = PHOTO_STORE.get(req.back_id) if req.back_id else None
 
+    profile = _rig_profile(req.rig_id)
     front_canvas = None
     if front_entry is not None:
         front_canvas = render_aligned_canvas(
@@ -490,6 +500,7 @@ def fit_hair_mesh(req: BakeRequest):
             ),
             landmarks=front_entry["landmarks"],
             is_back=False,
+            rig_profile=profile,
         )
 
     back_canvas = None
@@ -506,6 +517,7 @@ def fit_hair_mesh(req: BakeRequest):
             ),
             landmarks=back_entry["landmarks"],
             is_back=True,
+            rig_profile=profile,
         )
 
     return estimate_hair_profile(front_canvas, back_canvas, requested_style=req.hair_style)

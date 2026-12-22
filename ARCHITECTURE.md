@@ -107,16 +107,16 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 ### B. Pose-Guided Alignment & Thin-Plate Spline Body Warp (`backend/photo_prep.py`)
 - Runs **MediaPipe Pose Heavy (`model_complexity=2`, `static_image_mode=True`)** on uploaded/captured photos to extract 17 landmarks (eyes, nose, mouth, shoulders, elbows, wrists, hips, knees, ankles).
 - Computes rigid auto-alignment (`scale`, `offset_x`, `offset_y`, `stretch_x`) from shoulder-to-ankle span and shoulder width (falling back to alpha bounding box if pose isn't detected).
-- When `pose_warp > 0` (default `0.75`), applies a regularized **Thin-Plate Spline (`scipy.interpolate.RBFInterpolator`, `smoothing=320.0`)** evaluated on a fast `48×96` grid and remapped with `cv2.remap` (~15 ms) so the person's joints match `male_casual.fbx`'s exact A-pose and facial feature positions.
+- When `pose_warp > 0` (default `0.92`), applies a regularized **Thin-Plate Spline (`scipy.interpolate.RBFInterpolator`, `smoothing=120.0`)** using **per-rig anatomical landmark profiles** (`pack` for Male 1–4 / Female 1–4 with narrower tucked arms `X = ±0.205m`, `classic` for `male_casual.fbx` with wider arms `X = ±0.295m`) so a user's natural A-pose arms lock cleanly onto the active rig's exact forearms with zero torso-shirt bleed.
 
 ### C. Guided AI Webcam Auto-Capture Booth (`backend/pose_tracker.py`, `frontend/app.js`)
 - **Step 1 (`front`) & Step 2 (`back`)**: Streams `320px` probe frames to `POST /api/camera/analyze` using **MediaPipe Pose Heavy (`model_complexity=2`)**. Checks 5 live gates:
   1. `full_body` — head-to-ankles visible, centered, `52%–94%` frame height.
   2. `facing` — raw unmirrored shoulder X order (`L_SHOULDER.x > R_SHOULDER.x` for Front, reversed for Back) and non-profile shoulder span.
-  3. `pose` — level shoulders & arms down in relaxed A-pose.
+  3. `pose` — level shoulders & hips + verified **A-pose** arm abduction angle (`8°–44°` away from sides, straight elbows).
   4. `quality` — Laplacian sharpness ≥ `28.0` and mean brightness ∈ `[42, 230]`.
   5. `stillness` — mean inter-frame landmark displacement ≤ `0.014`.
-- **Step 3 (`3. Sides` / `AI Side Scan`)**: Uses **MediaPipe FaceMesh (468 3D landmarks)** to track head yaw (`left` ≥ `+0.24`, `right` ≤ `-0.24`), level roll, framing, sharpness, and stillness, guiding a 2-arc **LEFT → RIGHT** side-profile scan (preserving the natural full-body front face).
+- **Streamlined A-Pose Flow**: Default **AI A-Pose Auto-Capture** completes cleanly in 2 steps (**1. Front A-Pose → 2. Back A-Pose**); **AI Side Scan** remains available as an optional standalone button.
 - **Sharpness Burst Capture**: Each capture grabs a full-resolution burst (5 frames body / 3 frames side scan) and sends it to `POST /api/camera/burst-upload`, where `pick_sharpest_frame()` selects the crispest frame by central Laplacian variance.
 
 ### D. AI Hair Segmentation & Tapered PSX Hair Mesh (`backend/hair_sculpt.py`)
@@ -218,4 +218,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `345fa37` — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
 - `9b68977` — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.
 - `9e4c1c8` / `7c02b6a` — Added `Cache-Control: no-store` on `/` and `/static/*` and independent UpperArm/LowerArm T-pose calibration for bent-elbow rigs.
-- Latest — Fixed detached/exploding limbs and flat-on-ground bug by removing `skeleton.pose()` on multi-mesh FBX packs and driving only the cached **outermost** bone of each name (`obj.userData.outermostBones`), plus restored `Classic Male` (`male_casual`) alongside `Male 1–4` and `Female 1–4`.
+- `2c58286` / `755d012` — Fixed detached/floating limbs and lying-flat bug by driving outermost pack bones without `skeleton.pose()`, added per-boot cache-busting on frontend assets, and restored `Classic Male`.
+- Latest — Added per-rig anatomical landmark profiles (`pack` vs `classic`), tightened TPS arm warp (`pose_warp=0.92`, `smoothing=120`) to prevent shirt bleed onto bare forearms, and streamlined AI Camera Booth to a strict 2-step **Front + Back A-Pose** capture.
