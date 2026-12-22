@@ -313,8 +313,73 @@ function configurePSXTexture(tex) {
   return tex;
 }
 
-function applyTextureToRig(blobOrUrl) {
+function buildAtlasUVsForMesh(mesh) {
+  if (mesh.userData.atlasUv) return;
+  if (mesh.geometry.index) {
+    mesh.geometry = mesh.geometry.toNonIndexed();
+  }
+  const posAttr = mesh.geometry.attributes.position;
+  const uvAttr = mesh.geometry.attributes.uv;
+  if (!posAttr || !uvAttr) return;
+
+  mesh.userData.origUv = new Float32Array(uvAttr.array);
+
+  // Transform rest-pose local vertices into canonical normalized 1.73m world space
+  mesh.updateWorldMatrix(true, false);
+  const matW = mesh.matrixWorld;
+  const count = posAttr.count;
+  const atlasUv = new Float32Array(count * 2);
+
+  const PROJ_X_MIN = -0.48;
+  const PROJ_X_MAX = 0.48;
+  const PROJ_Y_MIN = -0.08;
+  const PROJ_Y_MAX = 1.84;
+
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const fn = new THREE.Vector3();
+
+  for (let i = 0; i < count; i += 3) {
+    v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW);
+    v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW);
+    v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW);
+
+    e1.subVectors(v1, v0);
+    e2.subVectors(v2, v0);
+    fn.crossVectors(e1, e2);
+    const isFront = fn.z >= 0.0;
+
+    const verts = [v0, v1, v2];
+    for (let k = 0; k < 3; k++) {
+      const p = verts[k];
+      const wx = isFront ? p.x : -p.x;
+      const xn = Math.max(0, Math.min(1, (wx - PROJ_X_MIN) / (PROJ_X_MAX - PROJ_X_MIN)));
+      const yn = Math.max(0, Math.min(1, (p.y - PROJ_Y_MIN) / (PROJ_Y_MAX - PROJ_Y_MIN)));
+      const u = isFront ? 0.02 + xn * 0.46 : 0.52 + xn * 0.46;
+      const v = 0.02 + yn * 0.96;
+      atlasUv[(i + k) * 2] = u;
+      atlasUv[(i + k) * 2 + 1] = v;
+    }
+  }
+  mesh.userData.atlasUv = atlasUv;
+}
+
+function setRigUVMode(useAtlas) {
+  for (const mesh of rigMeshes) {
+    const src = useAtlas ? mesh.userData.atlasUv : mesh.userData.origUv;
+    const uvAttr = mesh.geometry?.attributes?.uv;
+    if (!src || !uvAttr || uvAttr.array.length !== src.length) continue;
+    uvAttr.array.set(src);
+    uvAttr.needsUpdate = true;
+  }
+}
+
+function applyTextureToRig(blobOrUrl, useAtlasUVs = true) {
   const applyImg = (img) => {
+    setRigUVMode(useAtlasUVs);
     const tex = new THREE.Texture(img);
     configurePSXTexture(tex);
     if (currentTexture) currentTexture.dispose();
@@ -668,6 +733,10 @@ async function loadCharacterRig(rigId = 'male_1') {
     const center = box.getCenter(new THREE.Vector3());
     obj.position.set(-center.x, -box.min.y, -center.z);
     rigRoot.updateMatrixWorld(true);
+
+    // Precompute matching 0%-overlap Front/Back Atlas UVs on each active mesh in normalized rest pose
+    for (const m of rigMeshes) buildAtlasUVsForMesh(m);
+    setRigUVMode(hasCustomPhotos);
 
     removeHairShell();
     updateViewportResolution();

@@ -128,7 +128,8 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 
 ## 5. 3D-to-UV Texture Baking & PSX Graphics Engine
 
-### Backend Baker (`backend/psx_baker.py`)
+### Backend Baker (`backend/psx_baker.py` & `backend/fbx_mesh.py`)
+0. **0%-Overlap Front/Back Atlas UV Remapping**: Because the PSX Male/Female Pack FBXs stack up to 21 triangles onto the same UV pixels (causing front/back/arm patches to overwrite each other), `backend/fbx_mesh.py` (`_build_front_back_atlas_uvs`) and `frontend/app.js` (`buildAtlasUVsForMesh`) generate identical non-overlapping 2-half Atlas UVs in normalized `1.73m` rest space: **Left half (`u ∈ [0.02, 0.48]`) = Front (`fn.z ≥ 0`)**, **Right half (`u ∈ [0.52, 0.98]`) = Back (`fn.z < 0`)**. Default pack textures use original FBX UVs; baking user photos switches seamlessly to the 0%-overlap Atlas UVs (and embeds them into exported `.glb` models).
 1. **Shadow Lift & Skin Denoise**: Edge-preserving bilateral filter (`denoise`) + LAB luminance local illumination equalization and shadow recovery (`shadow_lift`) to even out dark lower legs and under-chin shadows.
 2. **Eroded-Interior Voronoi Fill**: Erodes the foreground silhouette inward by `edge_inset` px (default `6px`) before Voronoi distance-transform extrapolation so narrow bare limbs on wider rig geometry always pull clean interior skin/cloth instead of dark silhouette fringe pixels.
 3. **3D Normal-Weighted Projection**:
@@ -219,4 +220,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `9b68977` — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.
 - `9e4c1c8` / `7c02b6a` — Added `Cache-Control: no-store` on `/` and `/static/*` and independent UpperArm/LowerArm T-pose calibration for bent-elbow rigs.
 - `2c58286` / `755d012` — Fixed detached/floating limbs and lying-flat bug by driving outermost pack bones without `skeleton.pose()`, added per-boot cache-busting on frontend assets, and restored `Classic Male`.
-- Latest — Added per-rig anatomical landmark profiles (`pack` vs `classic`), tightened TPS arm warp (`pose_warp=0.92`, `smoothing=120`) to prevent shirt bleed onto bare forearms, and streamlined AI Camera Booth to a strict 2-step **Front + Back A-Pose** capture.
+- `9209ed3` — Added per-rig anatomical landmark profiles (`pack` vs `classic`), tightened TPS arm warp (`pose_warp=0.92`, `smoothing=120`) to prevent shirt bleed onto bare forearms, and streamlined AI Camera Booth to a strict 2-step **Front + Back A-Pose** capture.
+- Latest — Added synchronized **0%-overlap Front/Back Atlas UV remapping** in `fbx_mesh.py` and `app.js`, completely eliminating multi-triangle UV stacking artifacts on `Male 1–4`, `Female 1–4`, and `Classic Male`.

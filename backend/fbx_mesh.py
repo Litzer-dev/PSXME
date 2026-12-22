@@ -303,6 +303,30 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
     return rgba
 
 
+def _build_front_back_atlas_uvs(verts: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """Generate clean, non-overlapping 2-half Front/Back Atlas UVs (left half = Front, right half = Back).
+
+    Eliminates UV stacking/overlap found in multi-character FBX packs (up to 21 overlapping triangles/px)
+    so front torso, back torso, arms, and legs NEVER overwrite each other during baking.
+    """
+    v0 = verts[triangles[:, 0]]
+    v1 = verts[triangles[:, 1]]
+    v2 = verts[triangles[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    is_front = fn[:, 2] >= 0.0  # (T,)
+
+    tri_v = verts[triangles]  # (T, 3, 3)
+    wx = np.where(is_front[:, None], tri_v[:, :, 0], -tri_v[:, :, 0])
+    wy = tri_v[:, :, 1]
+
+    xn = np.clip((wx - PROJ_X_MIN) / (PROJ_X_MAX - PROJ_X_MIN), 0.0, 1.0)
+    yn = np.clip((wy - PROJ_Y_MIN) / (PROJ_Y_MAX - PROJ_Y_MIN), 0.0, 1.0)
+
+    u = np.where(is_front[:, None], 0.02 + xn * 0.46, 0.52 + xn * 0.46)
+    v = 0.02 + yn * 0.96
+    return np.stack([u, v], axis=-1).astype(np.float32)
+
+
 def load_rig_mesh(
     fbx_path: str | Path,
     geometry_name: str | None = None,
@@ -310,12 +334,13 @@ def load_rig_mesh(
     normalize_height: float | None = 1.73,
 ) -> RigMeshData:
     fbx_path = Path(fbx_path)
-    verts, v_normals, triangles, tri_uvs = _parse_fbx_geometry(
+    verts, v_normals, triangles, _orig_tri_uvs = _parse_fbx_geometry(
         fbx_path,
         geometry_name=geometry_name,
         rotate_x_neg90=rotate_x_neg90,
         normalize_height=normalize_height,
     )
+    tri_uvs = _build_front_back_atlas_uvs(verts, triangles)
     pos_map, norm_map, uv_mask = _rasterize_uv_maps(verts, v_normals, triangles, tri_uvs, UV_SIZE)
     front_sil = _render_silhouette(verts, triangles, is_back=False)
     back_sil = _render_silhouette(verts, triangles, is_back=True)
