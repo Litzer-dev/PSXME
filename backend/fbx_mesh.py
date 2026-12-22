@@ -105,8 +105,8 @@ def _apply_pack_apose(verts: np.ndarray, angle_deg: float = 24.0) -> np.ndarray:
         sx = out[:, 0] * sign
         sy = out[:, 1]
         in_y = (sy >= 0.74) & (sy <= 1.44)
-        # Torso & robe hem stay <= 0.166 below y=1.02; arms & inner wrists live strictly >= 0.170
-        x_thresh = np.where(sy < 1.02, 0.168, 0.150)
+        # Below y=0.96: robe/hips stay <= 0.179, hands/wrists are >= 0.1805; above y=0.96: torso <= 0.150, arms >= 0.160
+        x_thresh = np.where(sy < 0.96, 0.180, 0.155)
         mask = in_y & (sx > x_thresh)
         if not np.any(mask):
             continue
