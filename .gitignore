@@ -10,3 +10,6 @@ models/*.tflite
 Locomotion Pack.zip
 *.rar
 gallery/
+
+models/*.onnx
+models/*.onnx.part

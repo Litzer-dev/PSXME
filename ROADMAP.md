@@ -4,6 +4,13 @@ A curated roadmap of high-impact features and **local, open-source AI models & t
 
 ---
 
+## Current progress
+
+- **Available** — Gallery updates replace old captures and preserve hair fit and color. Use photo hair color restores a sampled color after manual edits.
+- **Partially delivered** — Three console presets are available in PSX Graphic Style. N64 filtering remains planned. The existing turntable exports a 24-frame GIF. Character cards, audio and video formats remain planned.
+- **Export scope** — Rigged GLB and Godot 4 ZIP exports include the selected skeleton, skin weights, textures and optional hair. Animation stays in the preview only.
+- **Texture quality** — Foreground-aware lighting, edge protection, small cutout repairs and side seam exposure balancing are available. Optional GFPGAN restoration and LaMa masked repairs are available. Neural relighting, semantic clothing masks and reconstruction of unseen seams remain planned.
+
 ## 1. High-Impact Features to Add
 
 ### A. Next-Gen Texture & Face Quality
@@ -28,20 +35,20 @@ A curated roadmap of high-impact features and **local, open-source AI models & t
 ### C. Authentic PlayStation 1 (PSX) Rendering & Retro Modes
 8. **True PSX Gouraud Vertex Lighting + Fog + Distance-Based Affine Toggle**
    - **Feature**: Add authentic per-vertex Gouraud shading, PS1 distance fog (`Silent Hill` / `Resident Evil` presets), CRT curvature + phosphor mask + VHS/composite bleed post-processing toggles.
-9. **Console Era Presets**
+9. **Console Era Presets (partially delivered)**
    - **Feature**: 1-click style presets:
      - **PS1 (1996)** — 128×128, RGB555, 4×4 Bayer, vertex snap 240p, affine UVs
      - **PS1 Hero / MGS (1998)** — 256×256 face-boosted, RGB555, subtle vertex snap
-     - **N64 (1997)** — 3-point bilinear filter, low-res mip look, smooth Gouraud
+     - **N64 (1997, planned)** — 3-point bilinear filter, low-res mip look, smooth Gouraud
      - **Dreamcast / PS2 Early (2000)** — 256×256 crisp, 24-bit, no vertex jitter
 10. **Retro Turntable & Character Select Screen Exporter**
     - **Feature**: Export a classic PS1 **"Character Select" MP4/WebM/GIF** with floating stats card, rotating pedestal, retro bitmap font name tag, and optional synth chime.
 
 ### D. Game Engine & Animation Pipeline
-11. **1-Click Engine Export Bundles (Godot / Unity / Unreal / Roblox / Blender)**
+11. **Engine bundles (Godot 4 available, Unity / Unreal / Roblox / Blender planned)**
     - **Feature**: Export a ready-to-drop `.zip` containing:
       - Rigged `.glb` (with modular hair & baked 256×256 PSX texture)
-      - All 10 retargeted Mixamo animations baked as GLB animation clips
+      - Retain skin weights and rest pose without animation clips
       - Ready-made PSX shader material (`.gdshader` for Godot, `.shader` for Unity URP, `.blend` with PSX nodes)
 12. **Custom Animation / Emote Importer + Webcam Live Puppet Mode**
     - **Feature**: Drag-and-drop any `.fbx`/`.bvh` Mixamo animation into the previewer, OR click **"Live Mirror"** to drive your PSX character in real time directly from your webcam using MediaPipe Pose!
@@ -74,12 +81,12 @@ All options below are **open-source / open-weights** and can run **100% locally*
 |---|---|---|---|
 | **RTMPose-L / DWPose** (OpenMMLab) | Apache-2.0 | Faster and significantly more accurate than MediaPipe on **back-facing poses, dark pants, and loose clothing**—fixing ankle/wrist jitter in the auto-capture booth. | ONNX Runtime (DirectML/CUDA/CoreML) |
 | **4D-Humans (HMR 2.0) / SMPLer-X** | MIT / Academic | Estimates true 3D body shape & proportions from a single photo so PSXME can auto-adjust rig height, shoulder width, and build to match the user. | PyTorch |
-| **Blender Python (`bpy`) Headless Pipeline** | GPL-3.0 | Already installed locally—can be used as an optional backend tool to auto-generate LODs, bake ambient occlusion into vertex colors, or export `.blend` + `.fbx` + `.glb` with embedded animations. | Local CLI |
+| **Blender Python (`bpy`) Headless Pipeline** | GPL-3.0 | Already installed locally—can be used as an optional backend tool to auto-generate LODs, bake ambient occlusion into vertex colors, or export `.blend` + `.fbx` + `.glb` with skeletons and skin weights. | Local CLI |
 
 ### Seamless Inpainting & Seam Cleanup
 | Model / Tool | License | Why It Makes PSXME Better | Local Runtime |
 |---|---|---|---|
-| **LaMa (Large Mask Inpainting, ONNX)** | Apache-2.0 | Far cleaner than OpenCV `cv2.inpaint` for removing **long hair hanging over shirts/necks** and filling side-torso/underarm seams with realistic fabric texture—runs in ~80 ms locally! | ONNX Runtime (~200 MB) |
+| **LaMa (Large Mask Inpainting, ONNX)** | Apache-2.0 | Available for hanging hair over shirts and enclosed cutout gaps. Runtime depends on local hardware. | ONNX Runtime (~200 MB) |
 
 ### Frontend, Shaders & Export Tools
 | Tool / Library | License | Why It Makes PSXME Better |
@@ -92,8 +99,8 @@ All options below are **open-source / open-weights** and can run **100% locally*
 
 ## 3. Recommended Implementation Priority (Biggest Bang for Buck)
 
-1. **LaMa ONNX + SegFormer Clothes/Hair Parsing** — Cleanly removes long hair over shirts/necks and auto-separates skin/clothing/hair with zero manual effort.
-2. **CodeFormer / GFPGAN ONNX (Face Super-Resolution Pre-Bake)** — Turns distant webcam faces into crystal-clear PS1 portraits before RGB555 baking.
+1. **SegFormer clothing and hair parsing** could supply more precise masks for the existing LaMa pass.
+2. **Face alignment evaluation** should compare GFPGAN strength settings across lighting conditions and rig variants before changing the default.
 3. **RTMPose ONNX in the Auto-Capture Booth** — Rock-solid front & back tracking even in dim rooms or dark clothing, accelerated natively on DirectML/CUDA/Metal.
-4. **1-Click Game Engine Export (GLB + Embedded Mixamo Clips + Godot/Unity PSX Shader)** — Makes every PSXME character immediately playable in real indie games.
+4. **Additional engine bundles with skeletons and PSX shaders** — Makes every PSXME character immediately playable in real indie games.
 5. **Live Webcam Puppet Mode + Multi-Character Gallery Scene** — Huge fun factor for showcasing saved Male & Female scans together.

@@ -363,16 +363,16 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
 
     rgba = np.zeros((CANVAS_H, CANVAS_W, 4), dtype=np.uint8)
     # Subtle translucent mint-cyan fill + bright crisp outline for alignment guide
-    rgba[fill > 0] = [46, 226, 178, 36]
-    rgba[edge > 0] = [66, 245, 197, 220]
+    rgba[fill > 0] = [156, 134, 255, 50]
+    rgba[edge > 0] = [190, 174, 255, 220]
 
     # Add subtle horizontal alignment ticks (head top, chin, shoulders, hips, feet)
     guide_ys = [1.726, 1.46, 1.38, 0.90, 0.001]
     for gy in guide_ys:
         _, py = world_to_canvas(np.array([0.0]), np.array([gy]), is_back=is_back)
         iy = int(np.clip(round(float(py[0])), 1, CANVAS_H - 2))
-        rgba[iy - 1 : iy + 2, 16:52] = [66, 245, 197, 150]
-        rgba[iy - 1 : iy + 2, CANVAS_W - 52 : CANVAS_W - 16] = [66, 245, 197, 150]
+        rgba[iy - 1 : iy + 2, 16:52] = [190, 174, 255, 150]
+        rgba[iy - 1 : iy + 2, CANVAS_W - 52 : CANVAS_W - 16] = [190, 174, 255, 150]
 
     return rgba
 

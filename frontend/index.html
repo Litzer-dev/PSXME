@@ -17,16 +17,18 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-name">PSXME</span>
-      <span class="brand-sub">Front + Back Photo to PSX Rig</span>
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#b6a5ff" d="M2 8 16 1l14 7-14 7z"/>
+        <path fill="#9175ff" d="M2 11l12.5 6.3V31L2 24.5z"/>
+        <path fill="#7055ce" d="M17.5 17.3 30 11v6l-12.5 6.4zm0 9L30 20v4.5L17.5 31z"/>
+      </svg>
+      <span class="brand-name">PSX<span>ME</span></span>
+      <span class="brand-sub">Character Studio</span>
     </div>
     <div class="topbar-status">
-      <span id="hwBadge" class="hud-chip" title="Detected hardware accelerator">Detecting GPU...</span>
-      <span id="statusText" class="status-text">Loading rig...</span>
-      <button id="btnOpenGallery" class="btn btn-secondary" type="button">Gallery (<span id="galleryCount">0</span>)</button>
-      <button id="btnSaveGallery" class="btn btn-secondary" type="button" disabled>Save to Gallery</button>
-      <button id="btnBake" class="btn btn-primary" disabled>Bake PSX Texture</button>
+      <button id="btnOpenGallery" class="btn btn-ghost" data-icon="gallery" aria-label="Open gallery"><span>Gallery</span><b id="galleryCount">0</b></button>
+      <button id="btnSaveGallery" class="btn btn-secondary" data-icon="save" aria-label="Save to gallery" disabled><span>Save</span></button>
+      <button id="openExport" class="btn btn-primary" data-icon="download" aria-haspopup="dialog">Export</button>
     </div>
   </header>
 
@@ -34,7 +36,7 @@
     <!-- Left Column: Photos & Rig Silhouette Alignment -->
     <section class="panel panel-left" aria-label="Photo inputs and rig alignment">
       <div class="panel-header">
-        <h2>Character &amp; Photos</h2>
+        <h2 data-icon="person">Character</h2>
         <label class="toggle-inline" title="Automatically remove photo background using rembg">
           <input type="checkbox" id="chkRemoveBg" checked />
           <span>Auto cutout</span>
@@ -42,7 +44,7 @@
       </div>
 
       <div class="control-row">
-        <label for="selRigModel">Base 3D character rig</label>
+        <label for="selRigModel">Base rig</label>
         <select id="selRigModel">
           <optgroup label="PSX Male Pack">
             <option value="male_1" selected>Male 1</option>
@@ -60,34 +62,36 @@
         </select>
       </div>
 
+      <h3>Source photos</h3>
       <div class="upload-row">
-        <label class="dropzone" id="dropFront" for="inputFront">
+        <label class="dropzone" data-icon="upload" tabindex="0" role="button" id="dropFront" for="inputFront">
           <input type="file" id="inputFront" accept="image/*" hidden />
           <span class="drop-title">Front photo</span>
-          <span class="drop-state" id="frontState">Drop or click</span>
+          <span class="drop-state" id="frontState">Drop or browse</span>
         </label>
-        <label class="dropzone" id="dropBack" for="inputBack">
+        <label class="dropzone" data-icon="upload" tabindex="0" role="button" id="dropBack" for="inputBack">
           <input type="file" id="inputBack" accept="image/*" hidden />
           <span class="drop-title">Back photo</span>
-          <span class="drop-state" id="backState">Drop or click</span>
+          <span class="drop-state" id="backState">Drop or browse</span>
         </label>
       </div>
 
-      <button id="btnOpenBooth" class="btn btn-secondary btn-booth" type="button">
-        AI A-Pose Auto-Capture (Front + Back)
+      <button id="btnOpenBooth" data-icon="camera" class="btn btn-secondary btn-booth" type="button">
+        Camera capture
       </button>
 
       <div class="face-row">
-        <label class="dropzone" id="dropFace" for="inputFace">
+        <label class="dropzone" data-icon="portrait" tabindex="0" role="button" id="dropFace" for="inputFace">
           <input type="file" id="inputFace" accept="image/*" hidden />
           <span class="drop-title">Close-up face</span>
-          <span class="drop-state" id="faceState">Drop selfie (optional)</span>
+          <span class="drop-state" id="faceState">Optional selfie</span>
         </label>
-        <button id="btnFaceCam" class="btn btn-ghost" type="button">AI Side Scan</button>
+        <button id="btnFaceCam" class="btn btn-ghost" type="button">Side scan</button>
       </div>
 
+      <details class="cutout"><summary>Cutout settings</summary>
       <div class="control-row">
-        <label for="selCutoutModel">Cutout AI model</label>
+        <label for="selCutoutModel">AI model</label>
         <select id="selCutoutModel">
           <option value="birefnet-portrait" selected>BiRefNet Portrait + Human Lock (Best)</option>
           <option value="bria-rmbg">BRIA RMBG + Human Lock (Ultra sharp)</option>
@@ -97,9 +101,11 @@
         </select>
       </div>
 
+      </details>
+      <h3>Photo alignment</h3>
       <div class="side-tabs" role="tablist" aria-label="Active alignment side">
-        <button class="tab-btn is-active" data-side="front" role="tab" aria-selected="true">Align front</button>
-        <button class="tab-btn" data-side="back" role="tab" aria-selected="false">Align back</button>
+        <button class="tab-btn is-active" data-side="front" role="tab" aria-selected="true">Front</button>
+        <button class="tab-btn" data-side="back" role="tab" aria-selected="false">Back</button>
       </div>
 
       <div class="align-stage-wrap">
@@ -133,10 +139,23 @@
         </div>
         <img id="atlasPreview" src="/assets/man_tex.png" alt="Baked PSX UV texture atlas" />
       </div>
+      <div class="bake-bar"><button id="btnBake" class="btn btn-primary" data-icon="layers" disabled>Bake texture</button></div>
     </section>
 
     <!-- Center Column: Real-Time PSX 3D Viewport -->
     <section class="viewport-stage" aria-label="3D PSX character preview">
+      <div class="viewbar">
+        <div class="camera-group" aria-label="Camera angle" role="group">
+            <button class="chip-btn" data-cam="front" aria-pressed="true">Front</button>
+            <button class="chip-btn" data-cam="back">Back</button>
+            <button class="chip-btn" data-cam="threequarter">3/4</button>
+            <button class="chip-btn" data-cam="face">Face</button>
+        </div>
+        <div class="view-actions">
+          <button id="btnPlayMode" class="chip-btn chip-play" type="button">Play WASD</button>
+          <button id="focusView" class="chip-btn" data-icon="expand" aria-label="Toggle focus view" title="Focus view" aria-pressed="false"></button>
+        </div>
+      </div>
       <div class="viewport-frame" id="viewportFrame">
         <canvas id="glCanvas"></canvas>
         <div class="crt-overlay" id="crtOverlay" aria-hidden="true"></div>
@@ -149,6 +168,9 @@
           <span class="hud-chip" id="hudRig">498 verts · 952 tris</span>
         </div>
 
+      </div>
+      <div class="timeline">
+        <div class="motion-label" data-icon="motion">Animation</div>
         <div class="viewport-hud-bottom">
           <div class="btn-group" role="group" aria-label="Mixamo animation preview">
             <button class="chip-btn is-active" data-anim="idle">Idle</button>
@@ -160,24 +182,32 @@
             <button class="chip-btn" data-anim="turntable">Turntable</button>
             <button class="chip-btn" data-anim="apose">A-Pose</button>
           </div>
-          <div class="btn-group" role="group" aria-label="Playable mode and camera">
-            <button id="btnPlayMode" class="chip-btn chip-play" type="button">Play WASD</button>
-            <button class="chip-btn" data-cam="front">Front</button>
-            <button class="chip-btn" data-cam="back">Back</button>
-            <button class="chip-btn" data-cam="threequarter">3/4</button>
-            <button class="chip-btn" data-cam="face">Face</button>
-          </div>
         </div>
       </div>
     </section>
+    <nav class="mobile-tabs" aria-label="Studio controls">
+      <button data-panel="left" aria-pressed="true">Character</button>
+      <button data-panel="right" aria-pressed="false">Appearance</button>
+    </nav>
 
     <!-- Right Column: PSX Style Controls & Exports -->
     <section class="panel panel-right" aria-label="PSX style settings and export">
       <div class="panel-header">
-        <h2>PSX Graphic Style</h2>
+        <h2 data-icon="tune">Appearance</h2>
       </div>
 
-      <div class="group-block">
+      <div class="inspector-tabs">
+        <button data-tool="texture" aria-pressed="true">Texture</button>
+        <button data-tool="hair" aria-pressed="false">Hair</button>
+        <button data-tool="render" aria-pressed="false">Render</button>
+      </div>
+      <div class="group-block" id="texture">
+        <h3>Console presets</h3>
+        <div class="presets">
+          <button data-era="classic" aria-pressed="false"><span>PS1</span>Classic</button>
+          <button data-era="hero" aria-pressed="false"><span>PS1</span>Hero</button>
+          <button data-era="crisp" aria-pressed="false" title="Dreamcast / Early PS2"><span>PS2</span>Early</button>
+        </div>
         <h3>Texture baking</h3>
 
         <div class="control-row">
@@ -202,7 +232,7 @@
         <div class="control-row">
           <label for="selPalette">CLUT palette</label>
           <select id="selPalette">
-            <option value="0" selected>Direct RGB555</option>
+            <option value="0" selected>Direct RGB</option>
             <option value="16">16 colors (4-bit TIM)</option>
             <option value="32">32 colors</option>
             <option value="64">64 colors</option>
@@ -212,7 +242,7 @@
         </div>
 
         <div class="control-row">
-          <label for="rngDither">Bayer dithering <output id="valDither">1.00</output></label>
+          <label for="rngDither">Dithering <output id="valDither">1.00</output></label>
           <input type="range" id="rngDither" min="0" max="1.5" step="0.05" value="1.0" />
         </div>
 
@@ -227,7 +257,7 @@
         </div>
 
         <div class="control-row">
-          <label for="rngSharpen">Detail sharpen <output id="valSharpen">0.70</output></label>
+          <label for="rngSharpen">Sharpness <output id="valSharpen">0.70</output></label>
           <input type="range" id="rngSharpen" min="0" max="1.8" step="0.05" value="0.70" />
         </div>
 
@@ -237,7 +267,17 @@
         </div>
 
         <div class="control-row">
-          <label for="rngShadowLift">Shadow lift (legs/chin) <output id="valShadowLift">0.38</output></label>
+          <label for="rngRestore">GFPGAN face restoration <output id="valRestore">Off</output></label>
+          <input type="range" id="rngRestore" min="0" max="1" step="0.05" value="0" />
+        </div>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkRepair" />
+          <span>LaMa clothing and gap repair</span>
+        </label>
+        <div id="textureAiStatus" class="mono-dim" aria-live="polite">Optional local AI. Restored details may change facial features.</div>
+
+        <div class="control-row">
+          <label for="rngShadowLift">Shadow lift <output id="valShadowLift">0.38</output></label>
           <input type="range" id="rngShadowLift" min="0" max="1.0" step="0.02" value="0.38" />
         </div>
 
@@ -257,8 +297,8 @@
         </div>
       </div>
 
-      <div class="group-block">
-        <h3>Modular 3D hairstyles</h3>
+      <div class="group-block" id="hair" hidden>
+        <h3>Hairstyle</h3>
         <div class="mono-dim" id="hairStyleBadge">AI Hair: waiting for photos</div>
 
         <div class="control-row">
@@ -311,11 +351,12 @@
           <input type="range" id="rngHairLength" min="-0.08" max="0.08" step="0.005" value="0.00" />
         </div>
 
+        <button id="btnAutoColor" class="btn btn-ghost" type="button">Use photo hair color</button>
         <button id="btnResetHair" class="btn btn-ghost" type="button">Reset hair fit</button>
       </div>
 
-      <div class="group-block">
-        <h3>PSX hardware renderer</h3>
+      <div class="group-block" id="render" hidden>
+        <h3>Viewport</h3>
 
         <div class="control-row">
           <label for="selRenderRes">Viewport resolution</label>
@@ -343,17 +384,28 @@
         </label>
       </div>
 
-      <div class="group-block export-block">
-        <h3>Export</h3>
-        <button id="btnExportPng" class="btn btn-accent" type="button">Download PSX texture (.png)</button>
-        <button id="btnExportGlb" class="btn btn-secondary" type="button">Download rigged model (.glb)</button>
+    </section>
+  </main>
+  <footer>
+    <span id="statusText" role="status">Loading rig...</span>
+    <span id="hwBadge" title="Detected hardware accelerator">Detecting GPU...</span>
+  </footer>
+  <dialog id="exportDialog" aria-labelledby="exportHeading">
+    <div class="panel-header"><h2 id="exportHeading">Export character</h2><button class="btn btn-ghost" id="closeExport" aria-label="Close export" data-icon="close"></button></div>
+    <div class="group-block export-block">
+        <h3>Texture and model</h3>
+        <button id="btnExportPng" class="btn btn-accent" type="button">Texture (.png)</button>
+        <button id="btnExportGlb" class="btn btn-secondary" type="button">Rigged model (.glb)</button>
+        <button id="btnExportGodot" class="btn btn-secondary" type="button">Godot 4 bundle (.zip)</button>
+        <div class="mono-dim">GLB and Godot exports include the skeleton and skin weights without animation clips.</div>
+        <h3>Preview</h3>
         <div class="export-split">
           <button id="btnExportGif" class="btn btn-ghost" type="button">Turntable .gif</button>
           <button id="btnExportShot" class="btn btn-ghost" type="button">Screenshot .png</button>
         </div>
       </div>
-    </section>
-  </main>
+    <div id="exportStatus" role="status" class="mono-dim"></div>
+  </dialog>
 
   <!-- Guided AI Webcam Auto-Capture Modal -->
   <div id="boothModal" class="booth-modal" hidden role="dialog" aria-modal="true" aria-label="AI Camera Auto-Capture">

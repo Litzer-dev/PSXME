@@ -73,6 +73,7 @@ def save_scan(
     back_align: dict,
     style: dict,
     hair_style: str,
+    hair_settings: dict | None = None,
     thumb_data_url: str | None = None,
     baked_png_bytes: bytes | None = None,
     scan_id: str | None = None,
@@ -92,18 +93,22 @@ def save_scan(
         except Exception:
             pass
 
-    if front_rgba is not None:
-        _save_rgba(folder / "front.png", front_rgba)
-    if back_rgba is not None:
-        _save_rgba(folder / "back.png", back_rgba)
-    if face_rgba is not None:
-        _save_rgba(folder / "face.png", face_rgba)
-    for angle, arr in (face_views_rgba or {}).items():
+    # An update replaces the complete set of captures.
+    captures = {"front": front_rgba, "back": back_rgba, "face": face_rgba}
+    for angle in ("center", "left", "right", "up"):
+        captures[f"face_{angle}"] = face_views_rgba.get(angle)
+    for key, arr in captures.items():
         if arr is not None:
-            _save_rgba(folder / f"face_{angle}.png", arr)
+            _save_rgba(folder / f"{key}.png", arr)
+    for key, arr in captures.items():
+        if arr is None:
+            (folder / f"{key}.png").unlink(missing_ok=True)
 
     if baked_png_bytes:
         (folder / "baked_tex.png").write_bytes(baked_png_bytes)
+
+    else:
+        (folder / "baked_tex.png").unlink(missing_ok=True)
 
     if thumb_data_url:
         b64 = thumb_data_url.split(",", 1)[1] if "," in thumb_data_url else thumb_data_url
@@ -112,7 +117,9 @@ def save_scan(
             thumb_im.thumbnail((360, 360), Image.Resampling.NEAREST)
             thumb_im.save(folder / "thumb.png", format="PNG", optimize=True)
         except Exception:
-            pass
+            (folder / "thumb.png").unlink(missing_ok=True)
+    else:
+        (folder / "thumb.png").unlink(missing_ok=True)
 
     meta: dict[str, Any] = {
         "id": sid,
@@ -129,6 +136,7 @@ def save_scan(
         "back_align": back_align,
         "style": style,
         "hair_style": hair_style,
+        "hair_settings": hair_settings,
     }
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     meta["thumb_url"] = f"/api/gallery/{sid}/thumb?t={int(now)}"
@@ -158,7 +166,7 @@ def load_scan_assets(scan_id: str) -> tuple[dict, dict[str, np.ndarray | None], 
 def get_thumb_bytes(scan_id: str) -> bytes | None:
     sid = _safe_id(scan_id)
     folder = GALLERY_DIR / sid
-    for candidate in ("thumb.png", "baked_tex.png", "front.png"):
+    for candidate in ("thumb.png", "baked_tex.png", "front.png", "back.png"):
         p = folder / candidate
         if p.exists():
             return p.read_bytes()

@@ -155,7 +155,24 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
    - **RGB555 (5-bit)** quantization (or 4/6/8-bit) with **4×4 Bayer ordered dithering**, tapered in deep blacks (`luma < 28`) to prevent greenish checker noise on black clothing, plus optional **CLUT palettization** (16–256 colors).
    - Nearest-neighbor upscale back to `256×256` RGBA (`man_tex.png` drop-in format).
 
+**Texture quality pass** in `backend/psx_baker.py` repairs enclosed alpha gaps up to 160 pixels in area and 20 pixels across with Telea inpainting. Shadow lift uses alpha-weighted luminance at quarter resolution. Morphological edges protect facial details and fabric lettering from bilateral smoothing. Sharpening stays within local RGB extrema. A bounded exposure ratio from reliable, similar-color samples tapers across the body seam, excluding the head. These changes reuse the existing controls and require no extra model weights.
+
+**Optional AI texture passes** in `backend/texture_ai.py` run locally on ONNX Runtime CPU with four inference threads. Run `python install_texture_models.py` once per machine to install the pinned, SHA-256 checked [GFPGAN 1.4](https://huggingface.co/facefusion/models-3.0.0/blob/main/gfpgan_1.4.onnx) and [LaMa FP32](https://huggingface.co/Carve/LaMa-ONNX) files under `models/`. The installer downloads model files only. Both controls default to off and persist in gallery style metadata.
+
+- `face_restore` ranges from 0 to 1. GFPGAN processes a square 512px portrait from the center close-up or the aligned front head region. Only the feathered detail difference is blended back before quantization. The latest center capture replaces any older center upload. Restoration can synthesize features.
+- `ai_repair` enables LaMa for hanging hair below the jaw and enclosed alpha gaps up to 18,000 pixels and 200 pixels across. Small pinholes still use Telea. Only masked pixels are replaced. Open silhouette gaps and unseen body surfaces are excluded.
+- The two sessions load on demand. A lock serializes inference and a six-entry in-memory cache avoids repeating predictions for unchanged crops. If inference fails, the baker retains original face detail or uses OpenCV for repairs. The UI shows per-bake results via the `X-Texture-AI` response header.
+
 ### Frontend Three.js PSX Viewport (`frontend/app.js`)
+
+**Studio layout** in `frontend/index.html`, `frontend/studio.js` and `frontend/styles.css` places the character controls on the left and the Texture, Hair and Render tabs on the right. Camera controls and the animation bar sit outside the rendered frame. The header opens Gallery, Save and Export. A persistent status bar shows progress. At widths up to 980px the preview comes first and the Character and Appearance tabs switch panels. Focus view hides both panels. A ResizeObserver resizes the drawing buffer when the viewport changes.
+
+**Preview scene** uses a radial backdrop, brighter three-light setup, fading perspective grid, contact shadow and a floor ring that hides during WASD play. Screenshots and GIFs include the scene. GLB and Godot exports include only the character hierarchy. The alignment silhouette uses the same lavender accent as the studio controls.
+
+**Console presets** update texture resolution, color depth, palette, dithering, face boost, viewport resolution, snapping, affine mapping and CRT overlay. Classic uses 128px RGB555 at 240p, Hero uses 256px RGB555 at 240p with stronger face detail and lighter snapping, and Dreamcast / Early PS2 uses 256px RGB888 at native viewport resolution without snapping, affine distortion or scanlines. Gallery saves retain the texture settings. Viewport effects remain session controls.
+
+**Hair customization** stores optional `hair_settings` with hex `color`, `manual` color override, `height` and `width` scales and vertical `offset` in meters. Older scans use neutral fit and automatic color. Manual color survives rebakes. Use photo hair color samples the current photos. Automatic fitting runs on rebake only for Auto. Request revisions discard superseded fits and mesh loads.
+
 - Custom `MeshLambertMaterial` (`onBeforeCompile`) implementing:
   - **PS1 Clip-Space Vertex Snapping** (`uSnapRes`) after `#include <project_vertex>`.
   - **Affine Texture Mapping** (`vMapUv *= vPsxW` *after* `gl_Position` is projected, divided by `vPsxW` in fragment shader).
@@ -167,7 +184,8 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
   - Supports 1-click animation preview (`Idle`, `Walk`, `Run`, `Strafe L`, `Strafe R`, `Jump`, `Turntable`, `A-Pose`) AND **Play WASD** third-person playable mode (`WASD` / Arrows move relative to camera, `Shift` sprint, `Space` parabolic jump, mouse drag orbit, `Esc` exit).
 - **Exports**:
   - `man_tex.png` (baked 256×256 PSX texture)
-  - `psxme_character.glb` (rigged `SkinnedMesh` + skeleton + baked PSX texture + optional AI hair mesh via `GLTFExporter`)
+  - `psxme_character.glb` includes the selected skinned mesh, skeleton, skin weights, texture and optional head-attached hair. `frontend/character_export.js` clones the hierarchy, removes preview transforms, restores bone rotations and pelvis position, then exports with an empty animation list. Preview Mixamo clips stay in the studio.
+  - `psxme_godot.zip` uses the same GLB plus a Godot 4 scene, runtime material setup, unshaded nearest-sampling vertex snap shader and instructions. Extract the folder into a project and instance `character.tscn`. Set Snap Height to zero to disable snapping. The ZIP uses Three.js bundled fflate.
   - `psxme_turntable.gif` (24-frame 360° PSX capture encoded server-side via Pillow)
   - `psxme_render.png` (current PSX viewport screenshot)
 
@@ -190,7 +208,7 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 | `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, median RGB color, and matched `.glb` URL |
 | `POST /api/export/gif` | Encodes base64 viewport frames into a loopable palette-optimized `.gif` |
 | `GET /api/gallery` | Lists saved scans (optional `?gender=male\|female`) and returns Male/Female/Total counts |
-| `POST /api/gallery/save` | Saves or updates a scan (photos, rig, alignment, PSX style, hair style, 3D thumbnail) in `gallery/` |
+| `POST /api/gallery/save` | Saves or updates a scan (photos, rig, alignment, PSX style, hair style and fit, 3D thumbnail) in `gallery/`. Updates replace the capture set. Expired photo IDs return HTTP 409 before writing |
 | `POST /api/gallery/{scan_id}/load` | Reloads saved scan photos into `PHOTO_STORE` and returns full metadata for editing/re-baking |
 | `GET /api/gallery/{scan_id}/thumb` | Serves the saved scan's PSX 3D thumbnail PNG |
 | `PATCH /api/gallery/{scan_id}` | Renames a saved scan or changes its Male/Female category |

@@ -1,8 +1,9 @@
+import { setupStudio, refreshRanges } from './studio.js';
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { snapshotRig, writeGLB, godotBundle } from './character_export.js';
 import { MixamoRetargeter } from './mixamo_retarget.js?v=20261222d';
 
 // ---------- State ----------
@@ -48,6 +49,7 @@ const hudRig = $('hudRig');
 
 function setStatus(msg) {
   statusText.textContent = msg;
+  if ($('exportDialog').open) $('exportStatus').textContent = msg;
 }
 
 // ---------- Three.js PSX Viewport ----------
@@ -63,30 +65,78 @@ renderer.setClearColor(0x0d1016, 1);
 const scene = new THREE.Scene();
 
 const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
-camera.position.set(0.0, 1.05, 2.75);
+camera.position.set(0, 1.17, 3.16);
 
 const controls = new OrbitControls(camera, glCanvas);
+controls.addEventListener('start', () => {
+  document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', 'false'));
+});
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.target.set(0, 0.92, 0);
+controls.target.set(0, 0.86, 0);
 controls.minDistance = 0.7;
 controls.maxDistance = 6.5;
 controls.update();
 
 // Classic PSX-style simple vertex-friendly lighting
-const hemiLight = new THREE.HemisphereLight(0xdfe8ff, 0x262c3a, 1.05);
+const hemiLight = new THREE.HemisphereLight(0xdfe8ff, 0x635c83, 1.55);
 scene.add(hemiLight);
-const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.15);
+const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.65);
 keyLight.position.set(1.8, 2.8, 2.5);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x52c8ff, 0.35);
+const rimLight = new THREE.DirectionalLight(0xa599ff, 1.1);
 rimLight.position.set(-2.0, 1.6, -2.2);
 scene.add(rimLight);
 
-// Subtle retro grid floor (expands in Play WASD mode)
-const gridHelper = new THREE.GridHelper(16.0, 32, 0x39e5b6, 0x232a38);
-gridHelper.position.y = 0;
-scene.add(gridHelper);
+// Keep the studio backdrop and floor in the render for screenshots and GIFs.
+const backdrop = document.createElement('canvas');
+backdrop.width = backdrop.height = 512;
+const ctx = backdrop.getContext('2d');
+const light = ctx.createRadialGradient(256, 215, 12, 256, 220, 360);
+light.addColorStop(0, '#68678e');
+light.addColorStop(0.55, '#3a3e5a');
+light.addColorStop(1, '#1e2032');
+ctx.fillStyle = light;
+ctx.fillRect(0, 0, 512, 512);
+scene.background = new THREE.CanvasTexture(backdrop);
+scene.background.colorSpace = THREE.SRGBColorSpace;
+
+// Fade the grid toward the horizon to avoid aliasing at 180p and 240p.
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { showRing: { value: 1 } },
+  vertexShader: `
+    varying vec2 planePoint;
+    void main() {
+      planePoint = position.xy;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+    }`,
+  fragmentShader: `
+    uniform float showRing;
+    varying vec2 planePoint;
+    void main() {
+      vec2 grid = planePoint * 2.5;
+      vec2 d = abs(fract(grid - .5) - .5) / max(fwidth(grid), vec2(.0001));
+      float r = length(planePoint);
+      float fade = 1. - smoothstep(.9, 3.9, r);
+      float line = (1. - smoothstep(0., .85, min(d.x, d.y))) * fade;
+      float ring = 1. - smoothstep(.001, max(fwidth(r), .003), abs(r - .52));
+      float disk = 1. - smoothstep(.51, .52, r);
+      gl_FragColor = vec4(mix(vec3(.68,.7,.96),vec3(.77,.69,1.),ring),
+                          .18 * line + showRing * (.66 * ring + .065 * disk));
+    }`,
+}));
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -.009;
+floor.renderOrder = -2;
+scene.add(floor);
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.1), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: 'varying vec2 st; void main(){st=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: 'varying vec2 st; void main(){float d=length(st-.5);gl_FragColor=vec4(.05,.04,.12,.67*(1.-smoothstep(.04,.5,d)));}',
+}));
+shadow.rotation.x = -Math.PI / 2;
+scene.add(shadow);
 
 const mixamo = new MixamoRetargeter();
 const playCtrl = {
@@ -118,7 +168,10 @@ let hairShellRestWorld = null;
 const gltfLoader = new GLTFLoader();
 const hairGlbCache = new Map();
 
+let hairRevision = 0;
+let colorRevision = 0;
 const hairState = {
+  manual: false,
   heightScale: 1.0,
   widthScale: 1.0,
   offsetY: 0.0,
@@ -180,6 +233,7 @@ function createPSXHairTexture(rgb) {
 }
 
 function removeHairShell() {
+  hairRevision++;
   if (hairShellMesh) {
     hairShellMesh.parent?.remove(hairShellMesh);
     hairShellMesh.geometry.dispose();
@@ -286,8 +340,9 @@ function updateHairShellTransform() {
   state.animMode = prevAnim;
 }
 
-async function loadModularHairGLB(glbUrl, rgbColor) {
+async function loadModularHairGLB(glbUrl) {
   removeHairShell();
+  const revision = hairRevision;
   if (!glbUrl) return;
   const headBone = getHeadBone();
   if (!headBone) {
@@ -310,16 +365,10 @@ async function loadModularHairGLB(glbUrl, rgbColor) {
       hairGlbCache.set(glbUrl, baseGeom);
     }
 
+    if (revision !== hairRevision) return;
     const geom = baseGeom.clone();
     hairShellRestWorld = new Float32Array(geom.attributes.position.array);
     hairState.activeGlbUrl = glbUrl;
-
-    if (rgbColor) {
-      hairState.colorRgb = rgbColor;
-      const hex = rgbToHex(rgbColor);
-      $('inpHairColor').value = hex;
-      $('valHairColor').textContent = hex;
-    }
 
     hairShellTexture = createPSXHairTexture(hairState.colorRgb);
     const mat = createPSXMaterial(hairShellTexture);
@@ -341,23 +390,19 @@ async function loadModularHairGLB(glbUrl, rgbColor) {
 function buildHairShellFromProfile(hp) {
   const badge = $('hairStyleBadge');
   if (!hp || !hp.detected) {
+    if ($('selHairStyle').value === 'auto') removeHairShell();
     badge.textContent = 'AI Hair: manual select';
     return;
   }
   badge.textContent = `AI Hair: ${hp.style_label}`;
-  if (hp.hair_color) {
+  if (!hairState.manual && hp.hair_color) {
     hairState.colorRgb = hp.hair_color;
     const hex = rgbToHex(hp.hair_color);
     $('inpHairColor').value = hex;
     $('valHairColor').textContent = hex;
   }
-  const sel = $('selHairStyle').value;
-  if (sel === 'none') {
-    removeHairShell();
-    return;
-  }
-  const url = sel === 'auto' ? hp.glb_url : `/assets/hairstyles/${sel}.glb`;
-  loadModularHairGLB(url, hairState.colorRgb);
+  const style = $('selHairStyle').value;
+  loadModularHairGLB(style === 'auto' ? hp.glb_url : `/assets/hairstyles/${style}.glb`);
 }
 
 function syncHairSliders() {
@@ -367,6 +412,7 @@ function syncHairSliders() {
   $('valHairWidth').textContent = `${hairState.widthScale.toFixed(2)}×`;
   $('rngHairLength').value = hairState.offsetY.toFixed(3);
   $('valHairLength').textContent = `${hairState.offsetY >= 0 ? '+' : ''}${hairState.offsetY.toFixed(2)}m`;
+  refreshRanges();
 }
 
 function createPSXMaterial(mapTexture) {
@@ -563,45 +609,22 @@ function setRigUVMode(useAtlas) {
   }
 }
 
-function applyTextureToRig(blobOrUrl, useAtlasUVs = true) {
-  const applyImg = (img) => {
-    setRigUVMode(useAtlasUVs);
-    const tex = new THREE.Texture(img);
-    configurePSXTexture(tex);
-    if (currentTexture) currentTexture.dispose();
-    currentTexture = tex;
-    for (const mesh of rigMeshes) {
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => {
-          m.map = tex;
-          m.needsUpdate = true;
-        });
-      } else {
-        mesh.material.map = tex;
-        mesh.material.needsUpdate = true;
-      }
+function applyTextureToRig(img) {
+  setRigUVMode(true);
+  const tex = configurePSXTexture(new THREE.Texture(img));
+  if (currentTexture) currentTexture.dispose();
+  currentTexture = tex;
+  for (const mesh of rigMeshes) {
+    for (const material of [mesh.material].flat()) {
+      material.map = tex;
+      material.needsUpdate = true;
     }
-  };
-
-  if (blobOrUrl instanceof Blob) {
-    const objUrl = URL.createObjectURL(blobOrUrl);
-    const img = new Image();
-    img.onload = () => {
-      applyImg(img);
-      URL.revokeObjectURL(objUrl);
-    };
-    img.onerror = () => URL.revokeObjectURL(objUrl);
-    img.src = objUrl;
-  } else {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => applyImg(img);
-    img.src = blobOrUrl;
   }
 }
 
 function updateViewportResolution() {
   const rect = viewportFrame.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
   const w = Math.max(1, Math.floor(rect.width));
   const h = Math.max(1, Math.floor(rect.height));
   const aspect = w / h;
@@ -779,6 +802,8 @@ function updatePlayController(dt) {
 }
 
 function setPlayMode(enabled) {
+  floor.material.uniforms.showRing.value = enabled ? 0 : 1;
+  document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(!enabled && btn.dataset.cam === 'front')));
   playCtrl.active = enabled;
   playCtrl.keys.clear();
   $('btnPlayMode').classList.toggle('is-active', enabled);
@@ -806,8 +831,8 @@ function setPlayMode(enabled) {
       rigRoot.position.set(0, 0, 0);
       rigRoot.rotation.y = 0;
     }
-    camera.position.set(0, 1.02, 2.65);
-    controls.target.set(0, 0.90, 0);
+    camera.position.set(0, 1.17, 3.16);
+    controls.target.set(0, 0.86, 0);
     controls.update();
     setStatus('Preview mode');
   }
@@ -818,6 +843,10 @@ function animate() {
   const dt = clock.getDelta();
   const t = clock.elapsedTime;
   updateAnimation(dt, t);
+  if (rigRoot) {
+    shadow.position.set(rigRoot.position.x, 0, rigRoot.position.z);
+    floor.position.set(Math.round(rigRoot.position.x / .4) * .4, -.009, Math.round(rigRoot.position.z / .4) * .4);
+  }
   controls.update();
   renderer.render(scene, camera);
 }
@@ -1029,6 +1058,7 @@ function syncAlignSliders() {
   const pw = a.pose_warp ?? 0.75;
   $('rngPoseWarp').value = pw.toFixed(2);
   $('valPoseWarp').textContent = pw.toFixed(2);
+  refreshRanges();
 }
 
 // Drag & wheel on alignment canvas
@@ -1195,6 +1225,7 @@ setupDropzone('back', 'dropBack', 'inputBack');
       if (!res.ok) throw new Error(`Face upload failed (${res.status})`);
       const data = await res.json();
       state.faceId = data.photo_id;
+      delete state.faceViews.center;
       dropFace.classList.add('has-photo');
       $('faceState').textContent = file.name;
       if (state.photos.front.id || state.photos.back.id) {
@@ -1252,6 +1283,8 @@ function collectStyleParams() {
     shadow_lift: parseFloat($('rngShadowLift').value),
     edge_inset: parseInt($('rngEdgeInset').value, 10),
     face_boost: parseFloat($('rngFaceBoost').value),
+    face_restore: parseFloat($('rngRestore').value),
+    ai_repair: $('chkRepair').checked,
     denoise: parseFloat($('rngDenoise').value),
   };
 }
@@ -1263,6 +1296,8 @@ function scheduleBake(delayMs = 120) {
 }
 
 async function bakeTextureNow() {
+  clearTimeout(state.bakeTimer);
+  state.bakeTimer = null;
   if (!state.photos.front.id && !state.photos.back.id) return;
   if (state.isBaking) {
     state.pendingBake = true;
@@ -1286,6 +1321,8 @@ async function bakeTextureNow() {
 
   try {
     const t0 = performance.now();
+    const localAI = payload.style.face_restore > 0 || payload.style.ai_repair;
+    $('textureAiStatus').textContent = localAI ? 'Processing locally...' : 'Optional local AI. Restored details may change facial features.';
     const res = await fetch('/api/bake', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1293,6 +1330,15 @@ async function bakeTextureNow() {
     });
     if (!res.ok) throw new Error(`Bake failed (${res.status})`);
     const blob = await res.blob();
+    const img = new Image();
+    img.src = URL.createObjectURL(blob);
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(img.src);
+    }
+    if (payload.rig_id !== state.rigId || payload.front_id !== state.photos.front.id ||
+        payload.back_id !== state.photos.back.id || state.pendingBake) return;
     const ms = Math.round(performance.now() - t0);
 
     if (state.bakedBlobUrl) URL.revokeObjectURL(state.bakedBlobUrl);
@@ -1301,22 +1347,15 @@ async function bakeTextureNow() {
 
     atlasPreview.src = state.bakedBlobUrl;
     atlasMode.textContent = `${payload.style.tex_res}px · ${payload.style.color_bits}b`;
-    applyTextureToRig(blob);
+    applyTextureToRig(img);
+    const note = res.headers.get('X-Texture-AI');
+    if (note) $('textureAiStatus').textContent = note;
     setStatus(`Baked PSX texture in ${ms}ms`);
 
-    // Run MediaPipe Hair Segmenter to build optional low-poly PSX 3D hair shell (keeps head/face 100% clean)
-    fetch('/api/hair/fit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((hp) => {
-        if (hp) buildHairShellFromProfile(hp);
-      })
-      .catch(() => {});
+    if ($('selHairStyle').value === 'auto' && !state.pendingBake) refreshHairMesh();
   } catch (err) {
     console.error(err);
+    $('textureAiStatus').textContent = 'Bake failed';
     setStatus(`Bake error: ${err.message}`);
   } finally {
     state.isBaking = false;
@@ -1369,6 +1408,13 @@ $('btnResetAlign').addEventListener('click', () => {
 });
 
 // Style sliders & selects
+function syncRestoreLabel() {
+  const strength = Number($('rngRestore').value);
+  $('valRestore').textContent = strength ? strength.toFixed(2) : 'Off';
+}
+$('rngRestore').addEventListener('input', syncRestoreLabel);
+$('rngRestore').addEventListener('change', () => scheduleBake(60));
+$('chkRepair').addEventListener('change', () => scheduleBake(60));
 const styleInputs = [
   ['rngDither', 'valDither'],
   ['rngContrast', 'valContrast'],
@@ -1394,14 +1440,16 @@ for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
 }
 
 // Modular 3D Hairstyle Controls (works even before uploading photos!)
-async function refreshHairMesh() {
+async function refreshHairMesh(sampleColor = false) {
+  const revision = ++hairRevision;
+  const originalColorRevision = colorRevision;
   const sel = $('selHairStyle').value;
   if (sel === 'none') {
     removeHairShell();
     return;
   }
-  if (sel !== 'auto') {
-    await loadModularHairGLB(`/assets/hairstyles/${sel}.glb`, hairState.colorRgb);
+  if (sel !== 'auto' && !sampleColor) {
+    await loadModularHairGLB(`/assets/hairstyles/${sel}.glb`);
     return;
   }
   if (!state.photos.front.id && !state.photos.back.id) return;
@@ -1413,17 +1461,27 @@ async function refreshHairMesh() {
     front_align: state.photos.front.align,
     back_align: state.photos.back.align,
   };
-  const r = await fetch('/api/hair/fit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (r.ok) buildHairShellFromProfile(await r.json());
+  try {
+    const r = await fetch('/api/hair/fit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) throw new Error(`Hair fit failed (${r.status})`);
+    const profile = await r.json();
+    if (revision !== hairRevision) return;
+    if (sampleColor && originalColorRevision === colorRevision && profile.detected && profile.hair_color) hairState.manual = false;
+    buildHairShellFromProfile(profile);
+  } catch (err) {
+    if (revision === hairRevision) setStatus(err.message);
+  }
 }
-$('selHairStyle').addEventListener('change', refreshHairMesh);
+$('selHairStyle').addEventListener('change', () => refreshHairMesh());
 $('inpHairColor').addEventListener('input', (e) => {
   const hex = e.target.value;
   $('valHairColor').textContent = hex;
+  colorRevision++;
+  hairState.manual = true;
   hairState.colorRgb = hexToRgb(hex);
   if (hairShellMesh) {
     if (hairShellTexture) hairShellTexture.dispose();
@@ -1447,6 +1505,17 @@ $('rngHairLength').addEventListener('input', (e) => {
   $('valHairLength').textContent = `${hairState.offsetY >= 0 ? '+' : ''}${hairState.offsetY.toFixed(2)}m`;
   updateHairShellTransform();
 });
+$('btnAutoColor').addEventListener('click', () => {
+  if (!state.photos.front.id && !state.photos.back.id) {
+    setStatus('Upload a photo to sample hair color');
+    return;
+  }
+  if ($('selHairStyle').value === 'none') {
+    setStatus('Select a hairstyle before sampling color');
+    return;
+  }
+  refreshHairMesh(true);
+});
 $('btnResetHair').addEventListener('click', () => {
   hairState.heightScale = 1.0;
   hairState.widthScale = 1.0;
@@ -1461,7 +1530,44 @@ $('rngJitter').addEventListener('input', updatePSXShaderUniforms);
 $('chkAffine').addEventListener('change', updatePSXShaderUniforms);
 $('chkCrt').addEventListener('change', updatePSXShaderUniforms);
 
+const eraPresets = {
+  classic: { tex_res: 128, color_bits: 5, dither_strength: 1, face_boost: 0.65, viewport: 240, jitter: 200, affine: true, crt: true },
+  hero: { tex_res: 256, color_bits: 5, dither_strength: 0.5, face_boost: 1, viewport: 240, jitter: 40, affine: true, crt: true },
+  crisp: { tex_res: 256, color_bits: 8, dither_strength: 0, face_boost: 1, viewport: 0, jitter: 0, affine: false, crt: false },
+};
+function applyEra(key) {
+  const preset = eraPresets[key];
+  if (!preset) return;
+  applySavedStyleControls({ ...preset, palette_colors: 0 });
+  $('selRenderRes').value = String(preset.viewport);
+  $('rngJitter').value = String(preset.jitter);
+  $('chkAffine').checked = preset.affine;
+  $('chkCrt').checked = preset.crt;
+  updateViewportResolution();
+  updatePSXShaderUniforms();
+  scheduleBake();
+  refreshRanges();
+}
+
 // Animation & Camera Presets
+const eraButtons = document.querySelectorAll('[data-era]');
+function syncPreset() {
+  const style = collectStyleParams();
+  for (const button of eraButtons) {
+    const p = eraPresets[button.dataset.era];
+    const matches = style.tex_res === p.tex_res && style.color_bits === p.color_bits &&
+      style.dither_strength === p.dither_strength && style.face_boost === p.face_boost &&
+      style.palette_colors === 0 && Number($('selRenderRes').value) === p.viewport &&
+      Number($('rngJitter').value) === p.jitter && $('chkAffine').checked === p.affine && $('chkCrt').checked === p.crt;
+    button.setAttribute('aria-pressed', String(matches));
+  }
+}
+for (const button of eraButtons) button.addEventListener('click', () => {
+  applyEra(button.dataset.era);
+  syncPreset();
+});
+document.addEventListener('input', syncPreset);
+
 document.querySelectorAll('[data-anim]').forEach((btn) => {
   btn.addEventListener('click', () => {
     if (playCtrl.active) setPlayMode(false);
@@ -1478,7 +1584,7 @@ document.querySelectorAll('[data-anim]').forEach((btn) => {
 $('btnPlayMode').addEventListener('click', () => setPlayMode(!playCtrl.active));
 
 window.addEventListener('keydown', (e) => {
-  if (!playCtrl.active) return;
+  if (!playCtrl.active || $('exportDialog').open || !$('galleryModal').hidden || !$('boothModal').hidden) return;
   if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
   if (e.code === 'Escape') {
     setPlayMode(false);
@@ -1500,16 +1606,18 @@ window.addEventListener('keyup', (e) => {
 });
 
 const camPresets = {
-  front: { pos: [0, 1.02, 2.65], target: [0, 0.90, 0] },
-  back: { pos: [0, 1.02, -2.65], target: [0, 0.90, 0] },
-  threequarter: { pos: [1.65, 1.12, 2.05], target: [0, 0.90, 0] },
+  front: { pos: [0, 1.17, 3.16], target: [0, 0.86, 0] },
+  back: { pos: [0, 1.17, -3.16], target: [0, 0.86, 0] },
+  threequarter: { pos: [1.97, 1.17, 2.47], target: [0, 0.86, 0] },
   face: { pos: [0, 1.56, 0.95], target: [0, 1.52, 0] },
 };
 
 document.querySelectorAll('[data-cam]').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (playCtrl.active) setPlayMode(false);
     const p = camPresets[btn.dataset.cam];
     if (!p) return;
+    document.querySelectorAll('[data-cam]').forEach(peer => peer.setAttribute('aria-pressed', String(peer === btn)));
     camera.position.set(...p.pos);
     controls.target.set(...p.target);
     controls.update();
@@ -1534,79 +1642,46 @@ $('btnExportPng').addEventListener('click', async () => {
     setStatus('Downloaded man_tex.png');
     return;
   }
-  const res = await fetch('/assets/man_tex.png');
-  triggerDownload(await res.blob(), 'man_tex.png');
-  setStatus('Downloaded original man_tex.png');
+  try {
+    const res = await fetch(state.rigInfo?.default_texture_url || '/assets/man_tex.png');
+    if (!res.ok) throw new Error('Texture unavailable');
+    const blob = await res.blob();
+    const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+    triggerDownload(blob, `${state.rigId}_texture.${ext}`);
+    setStatus('Downloaded original rig texture');
+  } catch (err) {
+    setStatus(err.message);
+  }
 });
 
-$('btnExportGlb').addEventListener('click', () => {
-  if (!rigRoot) return;
-  setStatus('Exporting rigged GLB model...');
-
-  // Reset to clean A-pose and temporarily swap to standard material so GLTFExporter embeds the PSX texture cleanly
-  const prevAnim = state.animMode;
-  const prevRotY = rigRoot.rotation.y;
-  state.animMode = 'apose';
-  resetBonesToRest();
-  rigRoot.rotation.y = 0;
-
-  const savedMats = [];
-  const exportMat = new THREE.MeshStandardMaterial({
-    map: currentTexture,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-
-  for (const mesh of rigMeshes) {
-    savedMats.push(mesh.material);
-    mesh.material = exportMat;
+async function exportCharacter(bundle) {
+  if (!rigRoot || !loadedPackObj) return setStatus('Wait for the rig to load');
+  if (state.bakeTimer || state.isBaking || state.pendingBake) return setStatus('Wait for the texture bake to finish');
+  if (!currentTexture?.image) return setStatus('Wait for the model texture to load');
+  const selection = $('selHairStyle').value;
+  if (!['none', 'auto'].includes(selection) && !hairShellMesh) {
+    return setStatus('Selected hairstyle is not loaded yet');
   }
-  let savedHairMat = null;
-  let exportHairMat = null;
-  if (hairShellMesh && hairShellMesh.visible) {
-    savedHairMat = hairShellMesh.material;
-    exportHairMat = new THREE.MeshStandardMaterial({
-      map: hairShellTexture,
-      roughness: 0.92,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
-    hairShellMesh.material = exportHairMat;
+  const buttons = [$('btnExportGlb'), $('btnExportGodot')];
+  buttons.forEach(button => button.disabled = true);
+  try {
+    setStatus('Exporting skeleton and textures...');
+    const copy = snapshotRig(rigRoot, boneRestQuats, loadedPackObj.userData.pelvisRestPos);
+    const glb = await writeGLB(copy);
+    const name = bundle ? 'psxme_godot.zip' : 'psxme_character.glb';
+    const type = bundle ? 'application/zip' : 'model/gltf-binary';
+    triggerDownload(new Blob([bundle ? godotBundle(glb) : glb], { type }), name);
+    setStatus(`Exported ${name} without animation clips`);
+  } catch (err) {
+    console.error(err);
+    setStatus(`Export failed: ${err.message}`);
+  } finally {
+    buttons.forEach(button => button.disabled = false);
   }
+}
 
-  const exporter = new GLTFExporter();
-  exporter.parse(
-    rigRoot,
-    (glbBuffer) => {
-      // Restore PSX materials & animation
-      rigMeshes.forEach((mesh, i) => {
-        mesh.material = savedMats[i];
-      });
-      if (hairShellMesh && savedHairMat) hairShellMesh.material = savedHairMat;
-      exportMat.dispose();
-      if (exportHairMat) exportHairMat.dispose();
-      rigRoot.rotation.y = prevRotY;
-      state.animMode = prevAnim;
-
-      const blob = new Blob([glbBuffer], { type: 'model/gltf-binary' });
-      triggerDownload(blob, 'psxme_character.glb');
-      setStatus('Exported rigged psxme_character.glb');
-    },
-    (err) => {
-      rigMeshes.forEach((mesh, i) => {
-        mesh.material = savedMats[i];
-      });
-      if (hairShellMesh && savedHairMat) hairShellMesh.material = savedHairMat;
-      exportMat.dispose();
-      if (exportHairMat) exportHairMat.dispose();
-      rigRoot.rotation.y = prevRotY;
-      state.animMode = prevAnim;
-      console.error(err);
-      setStatus('GLB export failed');
-    },
-    { binary: true }
-  );
-});
+$('btnExportGlb').addEventListener('click', () => exportCharacter(false));
+$('btnExportGodot').addEventListener('click', () => exportCharacter(true));
 
 $('btnExportShot').addEventListener('click', () => {
   renderer.render(scene, camera);
@@ -1953,6 +2028,7 @@ async function captureBoothPhoto() {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Face burst failed (${r.status})`))))
       .then((data) => {
         state.faceViews[angle] = data.photo_id;
+        if (angle === 'center') state.faceId = null;
         $('dropFace').classList.add('has-photo');
         const sideCount = ['left', 'right'].filter((k) => state.faceViews[k]).length;
         $('faceState').textContent = `${sideCount}/2 side angles`;
@@ -2151,7 +2227,7 @@ async function refreshGallery() {
     const btnLoad = document.createElement('button');
     btnLoad.className = 'btn btn-primary';
     btnLoad.type = 'button';
-    btnLoad.textContent = 'Load / Edit';
+    btnLoad.textContent = 'Load';
     btnLoad.addEventListener('click', () => loadScanFromGallery(item.id));
 
     const btnRename = document.createElement('button');
@@ -2173,7 +2249,7 @@ async function refreshGallery() {
     const btnDel = document.createElement('button');
     btnDel.className = 'btn btn-danger';
     btnDel.type = 'button';
-    btnDel.textContent = 'Del';
+    btnDel.textContent = 'Delete';
     btnDel.addEventListener('click', async () => {
       if (!confirm(`Delete "${item.name}" from gallery?`)) return;
       await fetch(`/api/gallery/${item.id}`, { method: 'DELETE' });
@@ -2215,6 +2291,13 @@ async function saveCurrentToGallery(overwriteActive = false) {
     back_align: state.photos.back.align,
     style: collectStyleParams(),
     hair_style: $('selHairStyle').value,
+    hair_settings: {
+      color: rgbToHex(hairState.colorRgb),
+      manual: hairState.manual,
+      height: hairState.heightScale,
+      width: hairState.widthScale,
+      offset: hairState.offsetY,
+    },
     thumb_data_url: thumbDataUrl,
   };
 
@@ -2224,6 +2307,7 @@ async function saveCurrentToGallery(overwriteActive = false) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (res.status === 409) throw new Error((await res.json()).detail);
     if (!res.ok) throw new Error(`Save failed (${res.status})`);
     const saved = await res.json();
     state.activeScanId = saved.id;
@@ -2306,11 +2390,27 @@ async function loadScanFromGallery(scanId) {
     state.faceViews = data.face_views || {};
 
     $('dropFront').classList.toggle('has-photo', Boolean(data.front_id));
-    $('frontState').textContent = data.front_id ? `${meta.name} (front)` : 'Drop or click';
+    $('frontState').textContent = data.front_id ? `${meta.name} (front)` : 'Drop or browse';
     $('dropBack').classList.toggle('has-photo', Boolean(data.back_id));
-    $('backState').textContent = data.back_id ? `${meta.name} (back)` : 'Drop or click';
+    $('backState').textContent = data.back_id ? `${meta.name} (back)` : 'Drop or browse';
 
+    removeHairShell();
+    const hair = meta.hair_settings;
+    hairState.manual = hair?.manual ?? false;
+    hairState.heightScale = hair?.height ?? 1;
+    hairState.widthScale = hair?.width ?? 1;
+    hairState.offsetY = hair?.offset ?? 0;
+    const color = hair?.color ?? '#30241c';
+    hairState.colorRgb = hexToRgb(color);
+    $('inpHairColor').value = color;
+    $('valHairColor').textContent = color;
+    syncHairSliders();
+    $('rngRestore').value = String(meta.style?.face_restore ?? 0);
+    $('chkRepair').checked = Boolean(meta.style?.ai_repair);
+    syncRestoreLabel();
     applySavedStyleControls(meta.style, meta.hair_style);
+    syncPreset();
+    refreshRanges();
     btnBake.disabled = false;
     $('btnSaveGallery').disabled = false;
     $('btnGalSaveNew').disabled = false;
@@ -2345,6 +2445,8 @@ $('btnCloseGallery').addEventListener('click', () => {
 $('btnGalSaveNew').addEventListener('click', () => saveCurrentToGallery(false));
 $('btnGalUpdateActive').addEventListener('click', () => saveCurrentToGallery(true));
 
+setupStudio();
+new ResizeObserver(updateViewportResolution).observe(viewportFrame);
 window.addEventListener('resize', updateViewportResolution);
 
 // Boot

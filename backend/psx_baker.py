@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from . import texture_ai
 from .fbx_mesh import CANVAS_H, CANVAS_W, UV_SIZE, RigMeshData, world_to_canvas
 
 
@@ -29,6 +30,8 @@ BAYER_4X4 = (
 
 @dataclass
 class PSXStyleParams:
+    face_restore: float = 0.0
+    ai_repair: bool = False
     tex_res: int = 128            # 64, 128, or 256 (PSX native texture resolution)
     color_bits: int = 5           # 5 = authentic PS1 RGB555 (32 levels/channel)
     dither_strength: float = 1.0  # 0.0..1.5 Bayer 4x4 ordered dithering
@@ -43,7 +46,48 @@ class PSXStyleParams:
     denoise: float = 0.40         # Clean webcam grain on body skin while keeping edges sharp (0..1)
 
 
-def _lift_shadows_and_denoise(rgb: np.ndarray, shadow_lift: float, denoise: float) -> np.ndarray:
+def _repair_small_gaps(rgba: np.ndarray, repair_fn=None) -> np.ndarray:
+    """Repair enclosed cutout pinholes without bridging open gaps between limbs."""
+    missing = (rgba[:, :, 3] <= 90).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(missing, connectivity=8)
+    height, width = missing.shape
+    repair = np.zeros(count, dtype=np.uint8)
+    large = np.zeros_like(repair)
+    for index in range(1, count):
+        x, y, w, h, area = stats[index]
+        if (area <= 160 and max(w, h) <= 20 and x >= 4 and y >= 4
+                and x + w <= width - 4 and y + h <= height - 4):
+            repair[index] = 255
+        elif (repair_fn and area <= 18000 and max(w, h) <= 200
+              and x >= 4 and y >= 4 and x + w <= width - 4 and y + h <= height - 4):
+            large[index] = 255
+    if large.any():
+        holes = large[labels]
+        rgba = rgba.copy()
+        rgba[:, :, :3] = repair_fn(rgba[:, :, :3], holes)
+        rgba[holes > 0, 3] = 255
+    if not repair.any():
+        return rgba
+    mask = repair[labels]
+    out = rgba.copy()
+    out[:, :, :3] = cv2.inpaint(rgba[:, :, :3], mask, 3, cv2.INPAINT_TELEA)
+    out[mask > 0, 3] = 255
+    return out
+
+
+def _local_light(luma: np.ndarray, foreground: np.ndarray) -> np.ndarray:
+    """Estimate broad illumination from subject pixels only, at quarter scale."""
+    h, w = luma.shape
+    small = (max(1, w // 4), max(1, h // 4))
+    weight = foreground.astype(np.float32)
+    pair = np.dstack((luma * weight, weight))
+    reduced = cv2.resize(pair, small, interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(reduced, (0, 0), 8.75)
+    light = blurred[:, :, 0] / np.maximum(blurred[:, :, 1], 1e-6)
+    return cv2.resize(light, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def _lift_shadows_and_denoise(rgb: np.ndarray, shadow_lift: float, denoise: float, foreground: np.ndarray) -> np.ndarray:
     """Even out harsh overhead room shadows (legs/under-chin) and reduce webcam sensor grain."""
     out = rgb.copy()
 
@@ -51,7 +95,12 @@ def _lift_shadows_and_denoise(rgb: np.ndarray, shadow_lift: float, denoise: floa
     if denoise > 0.02:
         d = 5 if denoise < 0.6 else 7
         sigma = 18.0 + 42.0 * float(np.clip(denoise, 0.0, 1.0))
-        out = cv2.bilateralFilter(out, d, sigma, sigma * 0.6)
+        filtered = cv2.bilateralFilter(out, d, sigma, sigma * 0.6)
+        # Preserve high contrast details such as eyelids, glasses and shirt lettering.
+        gray = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY)
+        edges = cv2.morphologyEx(gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        protect = np.clip((edges.astype(np.float32) - 20) / 55, 0, 1)[:, :, None]
+        out = np.rint(filtered + (out.astype(np.float32) - filtered) * protect).astype(np.uint8)
 
     # 2. Gentle shadow recovery in LAB luminance (brightens dark legs/chin without washing out highlights)
     if shadow_lift > 0.02:
@@ -61,7 +110,7 @@ def _lift_shadows_and_denoise(rgb: np.ndarray, shadow_lift: float, denoise: floa
 
         # Smooth gamma/curve lift targeting shadows (low L) while keeping highlights anchored
         # Also apply subtle local illumination equalization so lower legs match upper torso exposure
-        blur_L = cv2.GaussianBlur(L, (0, 0), 35.0)
+        blur_L = _local_light(L, foreground)
         local_gain = np.clip(0.52 / np.maximum(blur_L, 0.16), 0.88, 1.55)
         L_even = np.clip(L * (1.0 + (local_gain - 1.0) * strength * 0.55), 0.0, 1.0)
 
@@ -82,9 +131,8 @@ def _voronoi_fill_foreground(
     denoise: float = 0.40,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Erode silhouette edges before Voronoi fill so extrapolated leg/arm sides pull clean interior skin/cloth."""
-    rgb = _lift_shadows_and_denoise(rgba[:, :, :3], shadow_lift=shadow_lift, denoise=denoise)
-    alpha = rgba[:, :, 3]
-    raw_fg = alpha > 90
+    raw_fg = rgba[:, :, 3] > 90
+    rgb = _lift_shadows_and_denoise(rgba[:, :, :3], shadow_lift, denoise, raw_fg)
 
     if not np.any(raw_fg):
         return rgb, np.ones((rgba.shape[0], rgba.shape[1]), dtype=np.float32)
@@ -221,7 +269,9 @@ def _apply_psx_style(rgb: np.ndarray, face_mask: np.ndarray, style: PSXStylePara
         if style.face_boost > 0.01:
             face_soft = cv2.GaussianBlur(face_mask.astype(np.float32), (7, 7), 2.0)[:, :, None]
             sharp_map = sharp_map + face_soft * (style.face_boost * 0.95)
-        img = img + sharp_map * detail
+        # Limit halos around high-contrast face features and clothing boundaries.
+        kernel = np.ones((3, 3), np.uint8)
+        img = np.clip(img + sharp_map * detail, cv2.erode(img, kernel), cv2.dilate(img, kernel))
 
     # 2. Contrast & Saturation
     if abs(style.contrast - 1.0) > 0.01:
@@ -277,7 +327,7 @@ def _reinhard_lab_match(src_rgb_pts: np.ndarray, dst_rgb_pts: np.ndarray) -> np.
     )[0].astype(np.float32)
 
 
-def _clean_hanging_hair(canvas_rgba: np.ndarray) -> np.ndarray:
+def _clean_hanging_hair(canvas_rgba: np.ndarray, repair_fn=None) -> np.ndarray:
     """Inpaint long hair hanging below the jawline (neck, collar, shoulders) using MediaPipe Hair Segmenter.
 
     Keeps the face (eyes, nose, mouth, cheeks) untouched while preventing long/shoulder-length hair
@@ -308,11 +358,30 @@ def _clean_hanging_hair(canvas_rgba: np.ndarray) -> np.ndarray:
             return canvas_rgba
 
         out = canvas_rgba.copy()
-        rgb_inpainted = cv2.inpaint(out[:, :, :3], hang_dilated, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
+        if repair_fn:
+            rgb_inpainted = repair_fn(out[:, :, :3], hang_dilated)
+        else:
+            rgb_inpainted = cv2.inpaint(out[:, :, :3], hang_dilated, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
         out[:, :, :3] = rgb_inpainted
         return out
     except Exception:
         return canvas_rgba
+
+
+def _balance_seam(front, back, confidence, nz, width):
+    """Feather a robust exposure correction around the body seam, preserving hue."""
+    weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    a, b = front @ weights, back @ weights
+    valid = (confidence > 0.65) & (a > 28) & (b > 28) & (a < 235) & (b < 235)
+    # Ignore dissimilar clothing colors and front-only prints.
+    chroma = front / np.maximum(a[:, None], 1) - back / np.maximum(b[:, None], 1)
+    valid &= np.max(np.abs(chroma), axis=1) < 0.25
+    if np.count_nonzero(valid) < 24:
+        return front, back
+    ratio = np.clip(np.median(a[valid] / b[valid]), 0.75, 1.333)
+    taper = np.clip(1 - np.abs(nz) / width, 0, 1)
+    gain = np.power(ratio, 0.5 * taper * taper * (3 - 2 * taper))[:, None]
+    return front / gain, back * gain
 
 
 def bake_psx_texture(
@@ -322,18 +391,58 @@ def bake_psx_texture(
     style: PSXStyleParams,
     face_closeup_rgba: np.ndarray | None = None,
     face_views: dict[str, np.ndarray] | None = None,
+    ai_status: set[str] | None = None,
 ) -> np.ndarray:
     """Bake aligned front & back photos + multi-angle FaceID head scan onto the rig's 256x256 UV map."""
     if front_canvas_rgba is None and back_canvas_rgba is None:
         raise ValueError("At least one photo (front or back) is required to bake a texture.")
 
+    status = ai_status if ai_status is not None else set()
+    have_front = front_canvas_rgba is not None
+
+    def repair(rgb, mask):
+        try:
+            result = texture_ai.inpaint(rgb, mask)
+            status.add("LaMa")
+            return result
+        except Exception:
+            status.add("LaMa unavailable - used OpenCV")
+            return cv2.inpaint(rgb, mask, 5, cv2.INPAINT_TELEA)
+
+    repair_fn = repair if style.ai_repair else None
     if front_canvas_rgba is None:
         front_canvas_rgba = cv2.flip(back_canvas_rgba, 1)
     if back_canvas_rgba is None:
         back_canvas_rgba = cv2.flip(front_canvas_rgba, 1)
 
-    front_clean = _clean_hanging_hair(front_canvas_rgba)
-    back_clean = _clean_hanging_hair(back_canvas_rgba)
+    front_clean = _repair_small_gaps(_clean_hanging_hair(front_canvas_rgba, repair_fn), repair_fn)
+    back_clean = _repair_small_gaps(_clean_hanging_hair(back_canvas_rgba, repair_fn), repair_fn)
+    if style.ai_repair and not status:
+        status.add("No large repair mask")
+
+    views = dict(face_views or {})
+    if face_closeup_rgba is not None:
+        views.setdefault("center", face_closeup_rgba)
+    if style.face_restore > 0:
+        try:
+            if views.get("center") is not None:
+                views["center"] = texture_ai.restore_face(views["center"], style.face_restore)
+                status.add("GFPGAN")
+            elif have_front:
+                # Same physical bounds and eye line as the aligned center close-up.
+                x, y = world_to_canvas(np.array([-.095, .095]), np.array([1.695, 1.465]))
+                region = np.s_[round(y[0]):round(y[1]), round(x[0]):round(x[1])]
+                crop = front_clean[region]
+                if np.mean(crop[:, :, 3] > 90) > .25:
+                    front_clean = front_clean.copy()
+                    front_clean[region] = texture_ai.restore_face(crop, style.face_restore)
+                    status.add("GFPGAN")
+                else:
+                    status.add("Face area empty")
+            else:
+                status.add("Front photo needed")
+        except Exception:
+            status.add("GFPGAN unavailable - used original")
 
     front_rgb, front_conf = _voronoi_fill_foreground(
         front_clean,
@@ -379,6 +488,10 @@ def bake_psx_texture(
     # Bias toward whichever side actually had solid interior pixels at the side seam (body only; keep head pure front)
     side_zone = (nz > -blend_w) & (nz < blend_w) & (~is_head_px)
     if np.any(side_zone):
+        c_front[side_zone], c_back[side_zone] = _balance_seam(
+            c_front[side_zone], c_back[side_zone],
+            np.minimum(w_front_conf[side_zone], w_back_conf[side_zone]), nz[side_zone], blend_w,
+        )
         wf = w_front[side_zone] * (0.20 + 0.80 * w_front_conf[side_zone])
         wb = w_back[side_zone] * (0.20 + 0.80 * w_back_conf[side_zone])
         denom = np.maximum(wf + wb, 1e-5)
@@ -387,15 +500,11 @@ def bake_psx_texture(
 
     blended = c_front * w_front[:, None] + c_back * w_back[:, None]
 
-    # Merge legacy single face_closeup_rgba into face_views dict
-    views: dict[str, np.ndarray] = dict(face_views or {})
-    if face_closeup_rgba is not None and "center" not in views:
-        views["center"] = face_closeup_rgba
-
     # 1. Center close-up face: LAB color-matched & elliptically feathered onto front face (eyes/nose/mouth)
     if "center" in views and views["center"] is not None:
         face_rgb = _lift_shadows_and_denoise(
             views["center"][:, :, :3],
+            foreground=views["center"][:, :, 3] > 90 if views["center"].shape[2] == 4 else np.ones(views["center"].shape[:2], bool),
             shadow_lift=style.shadow_lift * 0.65,
             denoise=style.denoise * 0.35,
         )
@@ -432,6 +541,7 @@ def bake_psx_texture(
             continue
         side_rgb = _lift_shadows_and_denoise(
             v_img[:, :, :3],
+            foreground=v_img[:, :, 3] > 90 if v_img.shape[2] == 4 else np.ones(v_img.shape[:2], bool),
             shadow_lift=style.shadow_lift * 0.65,
             denoise=style.denoise * 0.35,
         )
@@ -463,6 +573,7 @@ def bake_psx_texture(
     if "up" in views and views["up"] is not None:
         up_rgb = _lift_shadows_and_denoise(
             views["up"][:, :, :3],
+            foreground=views["up"][:, :, 3] > 90 if views["up"].shape[2] == 4 else np.ones(views["up"].shape[:2], bool),
             shadow_lift=style.shadow_lift * 0.65,
             denoise=style.denoise * 0.35,
         )

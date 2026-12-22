@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .fbx_mesh import load_rig_mesh
 from .gallery_store import (
@@ -202,6 +202,8 @@ class AlignModel(BaseModel):
 
 
 class StyleModel(BaseModel):
+    face_restore: float = Field(default=0.0, ge=0, le=1)
+    ai_repair: bool = False
     tex_res: int = 128
     color_bits: int = 5
     dither_strength: float = 1.0
@@ -233,6 +235,14 @@ class GifExportRequest(BaseModel):
     fps: int = 12
 
 
+class HairSettings(BaseModel):
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    manual: bool = False
+    height: float = Field(ge=0.8, le=1.35)
+    width: float = Field(ge=0.8, le=1.35)
+    offset: float = Field(ge=-0.08, le=0.08)
+
+
 class GallerySaveRequest(BaseModel):
     scan_id: Optional[str] = None
     name: str = "My PSX Scan"
@@ -246,6 +256,7 @@ class GallerySaveRequest(BaseModel):
     back_align: AlignModel = AlignModel()
     style: StyleModel = StyleModel()
     hair_style: str = "auto"
+    hair_settings: Optional[HairSettings] = None
     thumb_data_url: Optional[str] = None
 
 
@@ -481,6 +492,8 @@ def bake_texture(req: BakeRequest):
         edge_inset=req.style.edge_inset,
         face_boost=req.style.face_boost,
         denoise=req.style.denoise,
+        face_restore=req.style.face_restore,
+        ai_repair=req.style.ai_repair,
     )
 
     face_entry = PHOTO_STORE.get(req.face_id) if req.face_id else None
@@ -493,6 +506,7 @@ def bake_texture(req: BakeRequest):
             face_views_rgba[angle_key] = ent["rgba"]
 
     rig_data, _ = get_rig(req.rig_id)
+    ai_status = set()
     baked_rgba = bake_psx_texture(
         rig_data,
         front_canvas,
@@ -500,12 +514,13 @@ def bake_texture(req: BakeRequest):
         style,
         face_closeup_rgba=face_rgba,
         face_views=face_views_rgba,
+        ai_status=ai_status,
     )
     png_bytes = _rgba_to_png_bytes(baked_rgba)
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Content-Disposition": 'inline; filename="man_tex.png"'},
+        headers={"Content-Disposition": 'inline; filename="man_tex.png"', "X-Texture-AI": ", ".join(sorted(ai_status))},
     )
 
 
@@ -602,6 +617,9 @@ def api_gallery_list(gender: Optional[str] = None):
 
 @app.post("/api/gallery/save")
 def api_gallery_save(req: GallerySaveRequest):
+    ids = [req.front_id, req.back_id, req.face_id, *req.face_views.values()]
+    if any(pid and pid not in PHOTO_STORE for pid in ids):
+        raise HTTPException(status_code=409, detail="Photo session expired. Reload the scan or upload photos again.")
     front_entry = PHOTO_STORE.get(req.front_id) if req.front_id else None
     back_entry = PHOTO_STORE.get(req.back_id) if req.back_id else None
     face_entry = PHOTO_STORE.get(req.face_id) if req.face_id else None
@@ -629,6 +647,7 @@ def api_gallery_save(req: GallerySaveRequest):
         back_align=req.back_align.model_dump(),
         style=req.style.model_dump(),
         hair_style=req.hair_style,
+        hair_settings=req.hair_settings.model_dump() if req.hair_settings else None,
         thumb_data_url=req.thumb_data_url,
         scan_id=req.scan_id,
     )
