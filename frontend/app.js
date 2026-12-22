@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { MixamoRetargeter } from '/static/mixamo_retarget.js';
+import { MixamoRetargeter } from './mixamo_retarget.js?v=20261222c';
 
 // ---------- State ----------
 const state = {

@@ -568,6 +568,16 @@ if THREE_DIR.exists():
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
+BOOT_ID = uuid.uuid4().hex[:8]
+
+
 @app.get("/")
 def serve_index():
-    return FileResponse(str(FRONTEND_DIR / "index.html"))
+    html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={BOOT_ID}"')
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={BOOT_ID}"')
+    return Response(
+        content=html,
+        media_type="text/html",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
