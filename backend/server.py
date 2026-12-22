@@ -44,6 +44,15 @@ THREE_DIR = ROOT_DIR / "node_modules" / "three"
 
 app = FastAPI(title="PSXME — PSX Character Rig Texture Studio")
 
+
+@app.middleware("http")
+async def no_cache_frontend(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
 # Character Rig Catalog: PSX Male Pack (4), PSX Female Pack (4), plus legacy male_casual
 RIG_CATALOG: dict[str, dict] = {
     "male_1": {

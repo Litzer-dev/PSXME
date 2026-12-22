@@ -216,4 +216,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `0b624d1` — Included `hand_left`/`hand_right` in A-pose → T-pose rest calibration so wrists align naturally with forearms during Mixamo playback.
 - `163bc87` — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.
 - `345fa37` — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
-- Latest — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.
+- `9b68977` — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.
+- Latest — Fixed Male Pack crossed-arm default pose via `primaryMesh.skeleton.pose()`, bound Mixamo directly to `activeMesh.skeleton.bones` (avoiding FBXLoader duplicate-bone collisions), and added `Cache-Control: no-store` on `/` and `/static/*`.

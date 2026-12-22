@@ -614,12 +614,8 @@ async function loadCharacterRig(rigId = 'male_1') {
     bonesByName = {};
     boneRestQuats = {};
 
-    // First pass: toggle visibility so Box3 measures ONLY the active character mesh
+    // First pass: show ONLY the active character mesh (hides other variants & Hat)
     obj.traverse((child) => {
-      if (child.isBone) {
-        bonesByName[child.name] = child;
-        boneRestQuats[child.name] = child.quaternion.clone();
-      }
       if (child.isMesh) {
         const isTarget = !targetName || child.name.toLowerCase() === targetName;
         child.visible = isTarget;
@@ -629,6 +625,26 @@ async function loadCharacterRig(rigId = 'male_1') {
         }
       }
     });
+
+    // Reset active SkinnedMesh skeleton to its TRUE bind pose (fixes posed/crossed arms in Male Pack FBX!)
+    // and collect bones directly from activeMesh.skeleton.bones (avoids FBXLoader duplicate-bone collisions)
+    const primaryMesh = rigMeshes.find((m) => m.isSkinnedMesh && m.skeleton) || null;
+    if (primaryMesh) {
+      primaryMesh.skeleton.pose();
+      for (const bone of primaryMesh.skeleton.bones) {
+        if (!bonesByName[bone.name]) {
+          bonesByName[bone.name] = bone;
+          boneRestQuats[bone.name] = bone.quaternion.clone();
+        }
+      }
+    } else {
+      obj.traverse((child) => {
+        if (child.isBone && !bonesByName[child.name]) {
+          bonesByName[child.name] = child;
+          boneRestQuats[child.name] = child.quaternion.clone();
+        }
+      });
+    }
 
     // Normalize scale & center so active character stands ~1.73m tall with feet at y=0
     obj.scale.setScalar(1.0);
