@@ -44,8 +44,93 @@ THREE_DIR = ROOT_DIR / "node_modules" / "three"
 
 app = FastAPI(title="PSXME — PSX Character Rig Texture Studio")
 
-# Load rig mesh & precompute UV-to-3D lookup tables at startup
-RIG = load_rig_mesh(ASSETS_DIR / "male_casual.fbx")
+# Character Rig Catalog: PSX Male Pack (4), PSX Female Pack (4), plus legacy male_casual
+RIG_CATALOG: dict[str, dict] = {
+    "male_1": {
+        "id": "male_1",
+        "label": "Male 1",
+        "gender": "male",
+        "fbx_rel": "packs/male/PSX_Male_Character_Pack.fbx",
+        "geometry_name": "Cube.001",
+        "mesh_name": "Male_1",
+        "default_tex_rel": "packs/male/Character_1.png",
+        "rotate_x_neg90": True,
+    },
+    "male_2": {
+        "id": "male_2",
+        "label": "Male 2",
+        "gender": "male",
+        "fbx_rel": "packs/male/PSX_Male_Character_Pack.fbx",
+        "geometry_name": "Cube.002",
+        "mesh_name": "Male_2",
+        "default_tex_rel": "packs/male/Character_2.png",
+        "rotate_x_neg90": True,
+    },
+    "male_3": {
+        "id": "male_3",
+        "label": "Male 3",
+        "gender": "male",
+        "fbx_rel": "packs/male/PSX_Male_Character_Pack.fbx",
+        "geometry_name": "Cube.003",
+        "mesh_name": "Male_3",
+        "default_tex_rel": "packs/male/Character_3.png",
+        "rotate_x_neg90": True,
+    },
+    "male_4": {
+        "id": "male_4",
+        "label": "Male 4",
+        "gender": "male",
+        "fbx_rel": "packs/male/PSX_Male_Character_Pack.fbx",
+        "geometry_name": "Cube.004",
+        "mesh_name": "Male_4",
+        "default_tex_rel": "packs/male/Character_4.png",
+        "rotate_x_neg90": True,
+    },
+    "female_1": {
+        "id": "female_1",
+        "label": "Female 1",
+        "gender": "female",
+        "fbx_rel": "packs/female/PSX Female Pack.fbx",
+        "geometry_name": "Cube.002",
+        "mesh_name": "Woman_1",
+        "default_tex_rel": "packs/female/Woman_1.png",
+        "rotate_x_neg90": True,
+    },
+    "female_2": {
+        "id": "female_2",
+        "label": "Female 2",
+        "gender": "female",
+        "fbx_rel": "packs/female/PSX Female Pack.fbx",
+        "geometry_name": "Cube.003",
+        "mesh_name": "Woman_2",
+        "default_tex_rel": "packs/female/Woman_2.png",
+        "rotate_x_neg90": True,
+    },
+    "female_3": {
+        "id": "female_3",
+        "label": "Female 3",
+        "gender": "female",
+        "fbx_rel": "packs/female/PSX Female Pack.fbx",
+        "geometry_name": "Cube.004",
+        "mesh_name": "Woman_3",
+        "default_tex_rel": "packs/female/Woman_3.png",
+        "rotate_x_neg90": True,
+    },
+    "female_4": {
+        "id": "female_4",
+        "label": "Female 4",
+        "gender": "female",
+        "fbx_rel": "packs/female/PSX Female Pack.fbx",
+        "geometry_name": "Cube.001",
+        "mesh_name": "Woman_4",
+        "default_tex_rel": "packs/female/Woman_4.png",
+        "rotate_x_neg90": True,
+    },
+}
+DEFAULT_RIG_ID = "male_1"
+
+# Lazy-loaded rig cache: rig_id -> (RigMeshData, {"front": png_bytes, "back": png_bytes})
+_RIG_CACHE: dict[str, tuple] = {}
 
 # In-memory photo cache: photo_id -> {"rgba": np.ndarray, "landmarks": dict}
 PHOTO_STORE: dict[str, dict] = {}
@@ -58,10 +143,26 @@ def _rgba_to_png_bytes(rgba: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-SILHOUETTE_PNG = {
-    "front": _rgba_to_png_bytes(RIG.front_silhouette),
-    "back": _rgba_to_png_bytes(RIG.back_silhouette),
-}
+def get_rig(rig_id: str | None = None):
+    key = rig_id if rig_id in RIG_CATALOG else DEFAULT_RIG_ID
+    if key not in _RIG_CACHE:
+        spec = RIG_CATALOG[key]
+        rig_data = load_rig_mesh(
+            ASSETS_DIR / spec["fbx_rel"],
+            geometry_name=spec["geometry_name"],
+            rotate_x_neg90=spec["rotate_x_neg90"],
+            normalize_height=1.73,
+        )
+        sil = {
+            "front": _rgba_to_png_bytes(rig_data.front_silhouette),
+            "back": _rgba_to_png_bytes(rig_data.back_silhouette),
+        }
+        _RIG_CACHE[key] = (rig_data, sil)
+    return _RIG_CACHE[key]
+
+
+# Preload default rig at startup
+get_rig(DEFAULT_RIG_ID)
 
 
 class AlignModel(BaseModel):
@@ -89,6 +190,7 @@ class StyleModel(BaseModel):
 
 
 class BakeRequest(BaseModel):
+    rig_id: str = DEFAULT_RIG_ID
     front_id: Optional[str] = None
     back_id: Optional[str] = None
     face_id: Optional[str] = None
@@ -110,36 +212,53 @@ def get_hardware_info():
 
 
 @app.get("/api/rig/info")
-def get_rig_info():
+def get_rig_info(rig_id: str = DEFAULT_RIG_ID):
+    key = rig_id if rig_id in RIG_CATALOG else DEFAULT_RIG_ID
+    spec = RIG_CATALOG[key]
+    rig_data, _ = get_rig(key)
+    from urllib.parse import quote
+    fbx_url = "/assets/" + quote(spec["fbx_rel"])
+    tex_url = "/assets/" + quote(spec["default_tex_rel"])
     return {
-        "rig_name": "male_casual.fbx",
-        "vertices": int(len(RIG.vertices)),
-        "triangles": int(len(RIG.triangles)),
-        "bounds": RIG.rig_bounds,
+        "rig_id": key,
+        "rig_name": spec["label"],
+        "gender": spec["gender"],
+        "mesh_name": spec["mesh_name"],
+        "vertices": int(len(rig_data.vertices)),
+        "triangles": int(len(rig_data.triangles)),
+        "bounds": rig_data.rig_bounds,
         "hardware": HARDWARE.to_dict(),
-        "fbx_url": "/assets/male_casual.fbx",
-        "default_texture_url": "/assets/man_tex.png",
-        "silhouette_front_url": "/api/rig/silhouette/front",
-        "silhouette_back_url": "/api/rig/silhouette/back",
+        "fbx_url": fbx_url,
+        "default_texture_url": tex_url,
+        "silhouette_front_url": f"/api/rig/silhouette/front?rig_id={key}",
+        "silhouette_back_url": f"/api/rig/silhouette/back?rig_id={key}",
+        "catalog": [
+            {"id": v["id"], "label": v["label"], "gender": v["gender"]}
+            for v in RIG_CATALOG.values()
+        ],
     }
 
 
 @app.get("/api/rig/silhouette/{side}")
-def get_silhouette(side: str):
-    if side not in SILHOUETTE_PNG:
+def get_silhouette(side: str, rig_id: str = DEFAULT_RIG_ID):
+    _, sil = get_rig(rig_id)
+    if side not in sil:
         raise HTTPException(status_code=404, detail="Side must be 'front' or 'back'")
-    return Response(content=SILHOUETTE_PNG[side], media_type="image/png")
+    return Response(content=sil[side], media_type="image/png")
 
 
-def _store_and_align_photo(raw_bytes: bytes, side: str, remove_bg: bool, cutout_model: str) -> dict:
+def _store_and_align_photo(
+    raw_bytes: bytes, side: str, remove_bg: bool, cutout_model: str, rig_id: str = DEFAULT_RIG_ID
+) -> dict:
     try:
         rgba = load_and_segment_photo(raw_bytes, remove_bg=remove_bg, cutout_model=cutout_model)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not decode image: {exc}") from exc
 
+    rig_data, _ = get_rig(rig_id)
     landmarks = detect_photo_landmarks(rgba)
     is_back = side == "back"
-    auto_align = compute_auto_align(rgba, RIG.rig_bounds, landmarks=landmarks, is_back=is_back)
+    auto_align = compute_auto_align(rgba, rig_data.rig_bounds, landmarks=landmarks, is_back=is_back)
 
     if len(PHOTO_STORE) >= MAX_CACHED_PHOTOS:
         oldest_key = next(iter(PHOTO_STORE))
@@ -316,8 +435,9 @@ def bake_texture(req: BakeRequest):
         if ent is not None:
             face_views_rgba[angle_key] = ent["rgba"]
 
+    rig_data, _ = get_rig(req.rig_id)
     baked_rgba = bake_psx_texture(
-        RIG,
+        rig_data,
         front_canvas,
         back_canvas,
         style,

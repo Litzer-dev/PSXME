@@ -89,7 +89,12 @@ def _read_node(data: bytes, p: int):
     return (name, props, children), end_off
 
 
-def _parse_fbx_geometry(fbx_path: Path):
+def _parse_fbx_geometry(
+    fbx_path: Path,
+    geometry_name: str | None = None,
+    rotate_x_neg90: bool = False,
+    normalize_height: float | None = None,
+):
     data = fbx_path.read_bytes()
     if not data.startswith(b"Kaydara FBX Binary"):
         raise ValueError(f"{fbx_path} is not a binary FBX file")
@@ -110,8 +115,11 @@ def _parse_fbx_geometry(fbx_path: Path):
     for name, _props, children in nodes:
         if name != "Objects":
             continue
-        for cname, _cprops, cch in children:
+        for cname, cprops, cch in children:
             if cname != "Geometry":
+                continue
+            g_label = cprops[1].split("\x00")[0] if len(cprops) > 1 and isinstance(cprops[1], str) else ""
+            if geometry_name is not None and g_label != geometry_name:
                 continue
             for gname, gprops, gch in cch:
                 if gname == "Vertices":
@@ -133,7 +141,24 @@ def _parse_fbx_geometry(fbx_path: Path):
             break
 
     if verts is None or pvi is None or uvs is None:
-        raise ValueError("Failed to extract mesh vertices/UVs from FBX")
+        raise ValueError(f"Failed to extract mesh vertices/UVs ({geometry_name}) from {fbx_path}")
+
+    # Convert Blender Z-up (-90 deg X local rotation) to canonical Y-up, +Z-front coordinates
+    if rotate_x_neg90:
+        verts = np.stack([verts[:, 0], verts[:, 2], -verts[:, 1]], axis=-1).astype(np.float32)
+
+    # Normalize to canonical standing height (feet at Y=0, X/Z centered)
+    if normalize_height is not None:
+        vmin = verts.min(axis=0)
+        vmax = verts.max(axis=0)
+        h = float(vmax[1] - vmin[1])
+        scale = normalize_height / h if h > 1e-4 else 1.0
+        cx = 0.5 * (vmin[0] + vmax[0])
+        cz = 0.5 * (vmin[2] + vmax[2])
+        verts = np.stack(
+            [(verts[:, 0] - cx) * scale, (verts[:, 1] - vmin[1]) * scale, (verts[:, 2] - cz) * scale],
+            axis=-1,
+        ).astype(np.float32)
 
     # Fan-triangulate polygons and track per-corner UV indices
     tris = []
@@ -278,9 +303,19 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
     return rgba
 
 
-def load_rig_mesh(fbx_path: str | Path) -> RigMeshData:
+def load_rig_mesh(
+    fbx_path: str | Path,
+    geometry_name: str | None = None,
+    rotate_x_neg90: bool = False,
+    normalize_height: float | None = 1.73,
+) -> RigMeshData:
     fbx_path = Path(fbx_path)
-    verts, v_normals, triangles, tri_uvs = _parse_fbx_geometry(fbx_path)
+    verts, v_normals, triangles, tri_uvs = _parse_fbx_geometry(
+        fbx_path,
+        geometry_name=geometry_name,
+        rotate_x_neg90=rotate_x_neg90,
+        normalize_height=normalize_height,
+    )
     pos_map, norm_map, uv_mask = _rasterize_uv_maps(verts, v_normals, triangles, tri_uvs, UV_SIZE)
     front_sil = _render_silhouette(verts, triangles, is_back=False)
     back_sil = _render_silhouette(verts, triangles, is_back=True)

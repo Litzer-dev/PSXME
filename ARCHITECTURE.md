@@ -24,9 +24,12 @@ PSXME/
 ├── package.json             # Local Three.js dependency
 ├── male_casual.zip          # Original untouched rig archive
 ├── assets/
-│   ├── male_casual.fbx      # Extracted FBX 7400 binary rigged mesh
-│   ├── man_tex.png          # Original reference 256×256 UV texture atlas
-│   └── animations/          # Extracted Mixamo Locomotion Pack FBXs (idle, walking, running, strafes, turns, jump)
+│   ├── packs/
+│   │   ├── male/            # PSX Male Pack (PSX_Male_Character_Pack.fbx + Character_1..4.png)
+│   │   └── female/          # PSX Female Pack (PSX Female Pack.fbx + Woman_1..4.png)
+│   ├── animations/          # Extracted Mixamo Locomotion Pack FBXs (idle, walking, running, strafes, turns, jump)
+│   ├── male_casual.fbx      # Legacy single-character FBX
+│   └── man_tex.png          # Legacy reference texture
 ├── models/
 │   └── hair_segmenter.tflite# Auto-downloaded (~781 KB, gitignored) MediaPipe Hair Segmenter
 ├── backend/
@@ -47,15 +50,17 @@ PSXME/
 
 ---
 
-## 2. 3D Rig & Coordinate System (`male_casual.fbx`)
+## 2. 3D Rig Catalog & Coordinate System (Male & Female PSX Packs)
 
-- **Format**: Kaydara FBX Binary v7400 (`UnitScaleFactor = 100.0`).
-- **Mesh Stats**: `498` vertices, `952` triangulated faces, `768` UV coordinates (`ByPolygonVertex` / `IndexToDirect`), single material (`hero`), single texture (`man_tex.png`, `256×256` RGBA).
-- **World Space Orientation**:
-  - **`+Y` = Up** (`0.0006 m` feet to `1.7263 m` crown of head)
-  - **`+Z` = Front** (face & front torso)
-  - **`-Z` = Back** (back of head & back torso)
-  - **`+X` = Anatomical Left** (viewer's right when looking at front); **`-X` = Anatomical Right** (`[-0.3356, +0.3356]`).
+PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALOG` in `backend/server.py` (lazy-cached on demand by `get_rig(rig_id)`):
+- **PSX Male Pack** (`assets/packs/male/PSX_Male_Character_Pack.fbx`, FBX v7400, shared `Armature`):
+  - `male_1` (`Male_1` / `Cube.001`), `male_2` (`Male_2` / `Cube.002`), `male_3` (`Male_3` / `Cube.003`), `male_4` (`Male_4` / `Cube.004`) — 292–302 vertices each.
+- **PSX Female Pack** (`assets/packs/female/PSX Female Pack.fbx`, FBX v7400, shared `Armature.001`):
+  - `female_1` (`Woman_1` / `Cube.002`), `female_2` (`Woman_2` / `Cube.003`), `female_3` (`Woman_3` / `Cube.004`), `female_4` (`Woman_4` / `Cube.001`) — 310–414 vertices each.
+- **Canonical Normalization** (`backend/fbx_mesh.py`):
+  - Both Blender-exported packs use `Lcl Rotation = [-90, 0, 0]`; `_parse_fbx_geometry(..., rotate_x_neg90=True, normalize_height=1.73)` converts `(x, y, z) → (x, +z, -y)` and normalizes every character to **`1.73 m` standing height**, feet at **`Y = 0`**, **`+Z` Front**, **`-Z` Back**, **`+X` Anatomical Left**.
+- **Shared Pack Skeleton Bones** (both Male & Female packs):
+  - `Hip`, `Chest`, `Head`, `UpperArm.L/R`, `LowerArm.L/R`, `Hand.L/R`, `Upperleg.L/R`, `Lowerleg.L/R`, `Foot.L/R` — mapped automatically via multi-alias lookup in `frontend/mixamo_retarget.js` (also retains compatibility with legacy `male_casual.fbx` bone names).
 - **Orthographic Projection Canvas** (`backend/fbx_mesh.py`):
   - Resolution: **`768 × 1536`** (isotropic `1:2` aspect ratio).
   - World bounds: `X ∈ [-0.48, +0.48]`, `Y ∈ [-0.08, +1.84]`.
@@ -210,4 +215,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `2a73db4` — Integrated Mixamo Locomotion Pack (`assets/animations/*.fbx`) with real-time world-space delta retargeting (`mixamo_retarget.js`), animation preview buttons, and live third-person **Play WASD** controller.
 - `0b624d1` — Included `hand_left`/`hand_right` in A-pose → T-pose rest calibration so wrists align naturally with forearms during Mixamo playback.
 - `163bc87` — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.
-- Latest — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
+- `345fa37` — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
+- Latest — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.

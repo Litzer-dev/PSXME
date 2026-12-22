@@ -20,33 +20,35 @@ export const MIXAMO_CLIPS = {
   turn_right: '/assets/animations/right%20turn.fbx',
 };
 
-// Top-down hierarchy order: Mixamo canonical bone -> male_casual.fbx bone
+// Top-down hierarchy order: Mixamo canonical bone -> candidate destination bone names
+// Supports both PSX Male/Female Pack rigs (Hip, Chest, Head, UpperArm.L, LowerArm.L, Hand.L, Upperleg.L, Lowerleg.L, Foot.L)
+// and legacy male_casual.fbx (pelvis, spine, chest, neck, head, upper_arm_left, forearm_left, etc.)
 const BONE_MAP = [
-  ['mixamorighips', 'pelvis'],
-  ['mixamorigspine', 'spine'],
-  ['mixamorigspine2', 'chest'],
-  ['mixamorigneck', 'neck'],
-  ['mixamorighead', 'head'],
-  ['mixamorigleftshoulder', 'shoulder_left'],
-  ['mixamorigleftarm', 'upper_arm_left'],
-  ['mixamorigleftforearm', 'forearm_left'],
-  ['mixamoriglefthand', 'hand_left'],
-  ['mixamoriglefthandthumb1', 'thumb.01.L'],
-  ['mixamoriglefthandthumb2', 'thumb.02.L'],
-  ['mixamoriglefthandmiddle1', 'f_middle.01.L'],
-  ['mixamorigrightshoulder', 'shoulder_right'],
-  ['mixamorigrightarm', 'upper_arm_right'],
-  ['mixamorigrightforearm', 'forearm_right'],
-  ['mixamorigrighthand', 'hand_right'],
-  ['mixamorigrighthandthumb1', 'thumb.01.R'],
-  ['mixamorigrighthandthumb2', 'thumb.02.R'],
-  ['mixamorigrighthandmiddle1', 'f_middle.01.R'],
-  ['mixamorigleftupleg', 'thigh_left'],
-  ['mixamorigleftleg', 'shin.L'],
-  ['mixamorigleftfoot', 'foot_left'],
-  ['mixamorigrightupleg', 'thigh_right'],
-  ['mixamorigrightleg', 'shin.R'],
-  ['mixamorigrightfoot', 'foot_right'],
+  ['mixamorighips', ['pelvis', 'hip']],
+  ['mixamorigspine', ['spine']],
+  ['mixamorigspine2', ['chest']],
+  ['mixamorigneck', ['neck']],
+  ['mixamorighead', ['head']],
+  ['mixamorigleftshoulder', ['shoulderleft']],
+  ['mixamorigleftarm', ['upperarmleft', 'upperarml']],
+  ['mixamorigleftforearm', ['forearmleft', 'lowerarml']],
+  ['mixamoriglefthand', ['handleft', 'handl']],
+  ['mixamoriglefthandthumb1', ['thumb01l']],
+  ['mixamoriglefthandthumb2', ['thumb02l']],
+  ['mixamoriglefthandmiddle1', ['fmiddle01l']],
+  ['mixamorigrightshoulder', ['shoulderright']],
+  ['mixamorigrightarm', ['upperarmright', 'upperarmr']],
+  ['mixamorigrightforearm', ['forearmright', 'lowerarmr']],
+  ['mixamorigrighthand', ['handright', 'handr']],
+  ['mixamorigrighthandthumb1', ['thumb01r']],
+  ['mixamorigrighthandthumb2', ['thumb02r']],
+  ['mixamorigrighthandmiddle1', ['fmiddle01r']],
+  ['mixamorigleftupleg', ['thighleft', 'upperlegl']],
+  ['mixamorigleftleg', ['shinl', 'lowerlegl']],
+  ['mixamorigleftfoot', ['footleft', 'footl']],
+  ['mixamorigrightupleg', ['thighright', 'upperlegr']],
+  ['mixamorigrightleg', ['shinr', 'lowerlegr']],
+  ['mixamorigrightfoot', ['footright', 'footr']],
 ];
 
 function normBoneName(name) {
@@ -102,52 +104,101 @@ export class MixamoRetargeter {
   }
 
   async init(dstBonesByName, dstRoot) {
-    const idleFbx = await this._loadFbx(MIXAMO_CLIPS.idle);
+    if (!this.srcRoot) {
+      const idleFbx = await this._loadFbx(MIXAMO_CLIPS.idle);
 
-    // Strip any meshes from the invisible Mixamo driver rig
-    const toRemove = [];
-    idleFbx.traverse((c) => {
-      if (c.isMesh) toRemove.push(c);
-    });
-    toRemove.forEach((m) => m.parent?.remove(m));
+      // Strip any meshes from the invisible Mixamo driver rig
+      const toRemove = [];
+      idleFbx.traverse((c) => {
+        if (c.isMesh) toRemove.push(c);
+      });
+      toRemove.forEach((m) => m.parent?.remove(m));
 
-    this.srcRoot = idleFbx;
-    this.srcRoot.updateMatrixWorld(true);
+      this.srcRoot = idleFbx;
+      this.srcRoot.updateMatrixWorld(true);
 
-    // Map source Mixamo bones by normalized name
+      // Create AnimationMixer and register idle clip immediately
+      this.mixer = new THREE.AnimationMixer(this.srcRoot);
+      if (idleFbx.animations && idleFbx.animations.length > 0) {
+        this._registerClip('idle', idleFbx.animations[0]);
+      }
+
+      // Load all remaining Mixamo locomotion clips in parallel
+      const entries = Object.entries(MIXAMO_CLIPS).filter(([k]) => k !== 'idle');
+      await Promise.all(
+        entries.map(async ([name, url]) => {
+          try {
+            const fbx = await this._loadFbx(url);
+            if (fbx.animations && fbx.animations.length > 0) {
+              this._registerClip(name, fbx.animations[0]);
+            }
+          } catch (err) {
+            console.warn(`Failed loading Mixamo clip ${name}:`, err);
+          }
+        })
+      );
+    }
+
+    this.rebind(dstBonesByName, dstRoot);
+    this.ready = true;
+    this.play(this.currentClipName || 'idle', 0);
+    return Object.keys(this.actions);
+  }
+
+  rebind(dstBonesByName, dstRoot) {
+    if (!this.srcRoot) return;
+    // Temporarily reset Mixamo skeleton to rest pose before capturing srcWorldRest
     const srcByNorm = {};
     this.srcRoot.traverse((c) => {
       if (c.isBone) {
         srcByNorm[normBoneName(c.name)] = c;
       }
     });
+    if (!this._srcRestSaved) {
+      this._srcWorldRestInv = {};
+      this.srcRoot.updateMatrixWorld(true);
+      for (const [k, b] of Object.entries(srcByNorm)) {
+        const q = new THREE.Quaternion();
+        b.getWorldQuaternion(q);
+        this._srcWorldRestInv[k] = q.invert();
+      }
+      this.srcHips = srcByNorm['mixamorighips'] || null;
+      if (this.srcHips) {
+        const sv = new THREE.Vector3();
+        this.srcHips.getWorldPosition(sv);
+        this.srcHipsRestY = sv.y;
+      }
+      this._srcRestSaved = true;
+    }
 
-    // Map destination male_casual.fbx bones by normalized name (handles FBXLoader stripping dots: shin.L -> shinL)
+    // Map destination bones by normalized name
     const dstByNorm = {};
     for (const [rawName, bone] of Object.entries(dstBonesByName)) {
       dstByNorm[normBoneName(rawName)] = bone;
     }
 
-    // Compute world-space rest pose quaternions for both skeletons
     dstRoot.updateMatrixWorld(true);
-
-    // Measure male_casual.fbx A-pose arm downward angles so Mixamo T-pose deltas align cleanly
     const armTPoseFix = this._computeArmTPoseCorrections(dstByNorm);
 
     this.pairs = [];
-    for (const [srcKey, dstName] of BONE_MAP) {
-      const dstKey = normBoneName(dstName);
+    for (const [srcKey, dstCandidates] of BONE_MAP) {
       const srcBone = srcByNorm[srcKey];
-      const dstBone = dstByNorm[dstKey];
-      if (!srcBone || !dstBone) continue;
-
-      const srcWorldRest = new THREE.Quaternion();
-      srcBone.getWorldQuaternion(srcWorldRest);
+      const srcWorldRestInv = this._srcWorldRestInv[srcKey];
+      if (!srcBone || !srcWorldRestInv) continue;
+      let dstKey = null;
+      let dstBone = null;
+      for (const cand of dstCandidates) {
+        if (dstByNorm[cand]) {
+          dstKey = cand;
+          dstBone = dstByNorm[cand];
+          break;
+        }
+      }
+      if (!dstBone) continue;
 
       const dstWorldRest = new THREE.Quaternion();
       dstBone.getWorldQuaternion(dstWorldRest);
 
-      // Pre-align A-pose arms to T-pose rest orientation so Mixamo arm deltas land naturally at sides
       if (armTPoseFix[dstKey]) {
         dstWorldRest.premultiply(armTPoseFix[dstKey]);
       }
@@ -155,51 +206,21 @@ export class MixamoRetargeter {
       this.pairs.push({
         srcBone,
         dstBone,
-        srcWorldRestInv: srcWorldRest.clone().invert(),
+        srcWorldRestInv,
         dstWorldRest,
       });
     }
 
-    // Track hips vertical bounce / jump height ratio
-    this.srcHips = srcByNorm['mixamorighips'] || null;
-    this.dstPelvis = dstBonesByName['pelvis'] || null;
+    this.dstPelvis = dstByNorm['pelvis'] || dstByNorm['hip'] || null;
     if (this.srcHips && this.dstPelvis) {
-      const sv = new THREE.Vector3();
       const dv = new THREE.Vector3();
-      this.srcHips.getWorldPosition(sv);
       this.dstPelvis.getWorldPosition(dv);
-      this.srcHipsRestY = sv.y;
       this.dstPelvisRestPos.copy(this.dstPelvis.position);
       const ws = new THREE.Vector3();
       this.dstPelvis.parent?.getWorldScale(ws);
       this.dstPelvisWorldScale = ws.y > 1e-5 ? ws.y : 1.0;
-      this.heightRatio = sv.y > 0.01 ? dv.y / sv.y : 1.0;
+      this.heightRatio = this.srcHipsRestY > 0.01 ? dv.y / this.srcHipsRestY : 1.0;
     }
-
-    // Create AnimationMixer and register idle clip immediately
-    this.mixer = new THREE.AnimationMixer(this.srcRoot);
-    if (idleFbx.animations && idleFbx.animations.length > 0) {
-      this._registerClip('idle', idleFbx.animations[0]);
-    }
-
-    // Load all remaining Mixamo locomotion clips in parallel
-    const entries = Object.entries(MIXAMO_CLIPS).filter(([k]) => k !== 'idle');
-    await Promise.all(
-      entries.map(async ([name, url]) => {
-        try {
-          const fbx = await this._loadFbx(url);
-          if (fbx.animations && fbx.animations.length > 0) {
-            this._registerClip(name, fbx.animations[0]);
-          }
-        } catch (err) {
-          console.warn(`Failed loading Mixamo clip ${name}:`, err);
-        }
-      })
-    );
-
-    this.ready = true;
-    this.play('idle', 0);
-    return Object.keys(this.actions);
   }
 
   _computeArmTPoseCorrections(dstBones) {
@@ -220,16 +241,21 @@ export class MixamoRetargeter {
       }
     };
     // Mixamo T-pose: LeftArm points +X (character's left), RightArm points -X (character's right)
+    const lUpper = dstBones['upperarmleft'] ? 'upperarmleft' : 'upperarml';
+    const lLower = dstBones['forearmleft'] ? 'forearmleft' : 'lowerarml';
+    const rUpper = dstBones['upperarmright'] ? 'upperarmright' : 'upperarmr';
+    const rLower = dstBones['forearmright'] ? 'forearmright' : 'lowerarmr';
+
     alignLimbToAxis(
-      'upperarmleft',
-      'forearmleft',
-      ['upperarmleft', 'forearmleft', 'handleft', 'thumb01l', 'thumb02l', 'fmiddle01l'],
+      lUpper,
+      lLower,
+      [lUpper, lLower, 'handleft', 'handl', 'thumb01l', 'thumb02l', 'fmiddle01l'],
       new THREE.Vector3(1, 0, 0)
     );
     alignLimbToAxis(
-      'upperarmright',
-      'forearmright',
-      ['upperarmright', 'forearmright', 'handright', 'thumb01r', 'thumb02r', 'fmiddle01r'],
+      rUpper,
+      rLower,
+      [rUpper, rLower, 'handright', 'handr', 'thumb01r', 'thumb02r', 'fmiddle01r'],
       new THREE.Vector3(-1, 0, 0)
     );
     return fixes;

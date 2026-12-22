@@ -6,6 +6,7 @@ import { MixamoRetargeter } from '/static/mixamo_retarget.js';
 
 // ---------- State ----------
 const state = {
+  rigId: 'male_1',
   activeSide: 'front',
   rigInfo: null,
   silhouettes: { front: null, back: null },
@@ -166,9 +167,13 @@ function removeHairShell() {
   hairShellRestWorld = null;
 }
 
+function getHeadBone() {
+  return bonesByName['head'] || bonesByName['Head'] || null;
+}
+
 function updateHairShellTransform() {
   if (!hairShellMesh || !hairShellRestWorld) return;
-  const headBone = bonesByName['head'];
+  const headBone = getHeadBone();
   if (!headBone) return;
 
   // Convert scaled world positions cleanly into head-bone local coordinates
@@ -217,7 +222,8 @@ function buildHairShellFromProfile(hp) {
   badge.textContent = `AI Hair: ${hp.style_label}`;
   hairState.hasData = Boolean(hp.mesh && hp.mesh.positions && hp.mesh.indices);
 
-  if (!hairState.hasData || !bonesByName['head']) return;
+  const headBone = getHeadBone();
+  if (!hairState.hasData || !headBone) return;
 
   hairShellRestWorld = new Float32Array(hp.mesh.positions);
   const geom = new THREE.BufferGeometry();
@@ -231,7 +237,7 @@ function buildHairShellFromProfile(hp) {
 
   hairShellMesh = new THREE.Mesh(geom, mat);
   hairShellMesh.name = 'PSXME_AI_HairShell';
-  bonesByName['head'].add(hairShellMesh);
+  headBone.add(hairShellMesh);
 
   hairState.heightScale = 1.0;
   hairState.widthScale = 1.0;
@@ -562,11 +568,16 @@ function animate() {
   renderer.render(scene, camera);
 }
 
-// ---------- Load Rig FBX ----------
-async function initRig() {
-  const info = await fetch('/api/rig/info').then((r) => r.json());
+// ---------- Load Rig FBX (supports switching Male 1-4 / Female 1-4 packs) ----------
+let loadedPackUrl = null;
+let loadedPackObj = null;
+
+async function loadCharacterRig(rigId = 'male_1') {
+  state.rigId = rigId;
+  setStatus(`Loading ${rigId}...`);
+  const info = await fetch(`/api/rig/info?rig_id=${encodeURIComponent(rigId)}`).then((r) => r.json());
   state.rigInfo = info;
-  hudRig.textContent = `${info.vertices} verts · ${info.triangles} tris`;
+  hudRig.textContent = `${info.rig_name} · ${info.vertices} verts · ${info.triangles} tris`;
   if (info.hardware) {
     const hwEl = $('hwBadge');
     hwEl.textContent = info.hardware.badge;
@@ -588,85 +599,111 @@ async function initRig() {
   ]);
   drawAlignmentCanvas();
 
-  // Load default texture + FBX model
+  const hasCustomPhotos = Boolean(state.photos.front.id || state.photos.back.id);
   const defaultTex = configurePSXTexture(new THREE.TextureLoader().load(info.default_texture_url));
-  currentTexture = defaultTex;
+  if (!hasCustomPhotos) {
+    if (currentTexture) currentTexture.dispose();
+    currentTexture = defaultTex;
+    atlasPreview.src = info.default_texture_url;
+    atlasMode.textContent = info.rig_name;
+  }
+
+  const activateMeshInPack = (obj) => {
+    const targetName = (info.mesh_name || '').toLowerCase();
+    rigMeshes = [];
+    bonesByName = {};
+    boneRestQuats = {};
+
+    // First pass: toggle visibility so Box3 measures ONLY the active character mesh
+    obj.traverse((child) => {
+      if (child.isBone) {
+        bonesByName[child.name] = child;
+        boneRestQuats[child.name] = child.quaternion.clone();
+      }
+      if (child.isMesh) {
+        const isTarget = !targetName || child.name.toLowerCase() === targetName;
+        child.visible = isTarget;
+        if (isTarget) {
+          child.material = createPSXMaterial(currentTexture || defaultTex);
+          rigMeshes.push(child);
+        }
+      }
+    });
+
+    // Normalize scale & center so active character stands ~1.73m tall with feet at y=0
+    obj.scale.setScalar(1.0);
+    obj.position.set(0, 0, 0);
+    obj.updateMatrixWorld(true);
+    const rawBox = new THREE.Box3();
+    for (const m of rigMeshes) rawBox.expandByObject(m);
+    const rawSize = rawBox.getSize(new THREE.Vector3());
+    const normScale = rawSize.y > 0.001 ? 1.73 / rawSize.y : 1.0;
+    rigNormScale = normScale;
+    obj.scale.setScalar(normScale);
+
+    obj.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    for (const m of rigMeshes) box.expandByObject(m);
+    const center = box.getCenter(new THREE.Vector3());
+    obj.position.set(-center.x, -box.min.y, -center.z);
+    rigRoot.updateMatrixWorld(true);
+
+    removeHairShell();
+    updateViewportResolution();
+    updatePSXShaderUniforms();
+
+    mixamo
+      .init(bonesByName, rigRoot)
+      .then((clips) => {
+        if (hasCustomPhotos) {
+          bakeTextureNow();
+        } else {
+          setStatus(`${info.rig_name} ready (${clips.length} Mixamo animations) — upload photos or click Play WASD`);
+        }
+      })
+      .catch((err) => {
+        console.error('Mixamo init error:', err);
+        if (hasCustomPhotos) bakeTextureNow();
+        else setStatus(`${info.rig_name} ready — upload front & back photos`);
+      });
+  };
+
+  // Reuse already-loaded pack FBX when switching variants within Male or Female pack
+  if (loadedPackUrl === info.fbx_url && loadedPackObj) {
+    resetBonesToRest();
+    activateMeshInPack(loadedPackObj);
+    return;
+  }
+
+  // Otherwise load new pack FBX (e.g. Male Pack <-> Female Pack)
+  if (rigRoot) {
+    scene.remove(rigRoot);
+    rigRoot = null;
+  }
+  loadedPackUrl = info.fbx_url;
 
   const fbxLoader = new FBXLoader();
   fbxLoader.load(
     info.fbx_url,
     (obj) => {
-      // Normalize scale so character stands ~1.73m tall with feet at y=0
-      const rawBox = new THREE.Box3().setFromObject(obj);
-      const rawSize = rawBox.getSize(new THREE.Vector3());
-      const normScale = rawSize.y > 0.001 ? 1.73 / rawSize.y : 1.0;
-      rigNormScale = normScale;
-      obj.scale.setScalar(normScale);
-
-      obj.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(obj);
-      const center = box.getCenter(new THREE.Vector3());
-      obj.position.set(-center.x, -box.min.y, -center.z);
-
+      loadedPackObj = obj;
       rigRoot = new THREE.Group();
       rigRoot.name = 'PSXME_Character';
       rigRoot.add(obj);
       scene.add(rigRoot);
-      rigRoot.updateMatrixWorld(true);
-
-      rigMeshes = [];
-      bonesByName = {};
-      boneRestQuats = {};
-
-      obj.traverse((child) => {
-        if (child.isBone) {
-          bonesByName[child.name] = child;
-          boneRestQuats[child.name] = child.quaternion.clone();
-        }
-        if (child.isMesh) {
-          child.material = createPSXMaterial(currentTexture || defaultTex);
-          // Cache rest local & normalized world positions for live 3D hair mesh sculpting
-          const posAttr = child.geometry.attributes.position;
-          child.userData.restPos = new Float32Array(posAttr.array);
-          const worldRest = new Float32Array(posAttr.array.length);
-          const tmpV = new THREE.Vector3();
-          const matW = child.matrixWorld;
-          for (let i = 0; i < posAttr.count; i++) {
-            tmpV.fromBufferAttribute(posAttr, i).applyMatrix4(matW);
-            worldRest[i * 3] = tmpV.x;
-            worldRest[i * 3 + 1] = tmpV.y;
-            worldRest[i * 3 + 2] = tmpV.z;
-          }
-          child.userData.worldRestPos = worldRest;
-          // Measure local-to-world scale so world meter deltas convert back to local geometry space
-          const ws = new THREE.Vector3();
-          child.getWorldScale(ws);
-          child.userData.invWorldScale = ws.y > 1e-5 ? 1.0 / ws.y : 1.0;
-          rigMeshes.push(child);
-        }
-      });
-
-      setStatus('Loading Mixamo locomotion pack...');
-      updateViewportResolution();
-      updatePSXShaderUniforms();
-
-      mixamo
-        .init(bonesByName, rigRoot)
-        .then((clips) => {
-          setStatus(`Rig ready (${clips.length} Mixamo animations) — upload photos or click Play WASD`);
-        })
-        .catch((err) => {
-          console.error('Mixamo init error:', err);
-          setStatus('Rig ready — upload front & back photos');
-        });
+      activateMeshInPack(obj);
     },
     undefined,
     (err) => {
       console.error('FBX load error:', err);
-      setStatus('Error loading male_casual.fbx');
+      setStatus(`Error loading ${info.rig_name}`);
     }
   );
 }
+
+$('selRigModel').addEventListener('change', (e) => {
+  loadCharacterRig(e.target.value);
+});
 
 // ---------- Alignment Canvas Drawing & Interaction ----------
 function drawAlignmentCanvas() {
@@ -951,6 +988,7 @@ async function bakeTextureNow() {
   setStatus('Baking PSX UV texture...');
 
   const payload = {
+    rig_id: state.rigId,
     front_id: state.photos.front.id,
     back_id: state.photos.back.id,
     face_id: state.faceId,
@@ -1074,6 +1112,7 @@ for (const selId of ['selTexRes', 'selColorBits', 'selPalette']) {
 async function refreshHairMesh() {
   if (!state.photos.front.id && !state.photos.back.id) return;
   const payload = {
+    rig_id: state.rigId,
     front_id: state.photos.front.id,
     back_id: state.photos.back.id,
     hair_style: $('selHairStyle').value,
@@ -1737,5 +1776,5 @@ $('btnManualSnap').addEventListener('click', captureBoothPhoto);
 window.addEventListener('resize', updateViewportResolution);
 
 // Boot
-initRig();
+loadCharacterRig(state.rigId);
 animate();

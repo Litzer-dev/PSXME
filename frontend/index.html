@@ -32,11 +32,29 @@
     <!-- Left Column: Photos & Rig Silhouette Alignment -->
     <section class="panel panel-left" aria-label="Photo inputs and rig alignment">
       <div class="panel-header">
-        <h2>Photos &amp; Alignment</h2>
+        <h2>Character &amp; Photos</h2>
         <label class="toggle-inline" title="Automatically remove photo background using rembg">
           <input type="checkbox" id="chkRemoveBg" checked />
           <span>Auto cutout</span>
         </label>
+      </div>
+
+      <div class="control-row">
+        <label for="selRigModel">Base 3D character rig</label>
+        <select id="selRigModel">
+          <optgroup label="PSX Male Pack">
+            <option value="male_1" selected>Male 1</option>
+            <option value="male_2">Male 2</option>
+            <option value="male_3">Male 3</option>
+            <option value="male_4">Male 4</option>
+          </optgroup>
+          <optgroup label="PSX Female Pack">
+            <option value="female_1">Female 1</option>
+            <option value="female_2">Female 2</option>
+            <option value="female_3">Female 3</option>
+            <option value="female_4">Female 4</option>
+          </optgroup>
+        </select>
       </div>
 
       <div class="upload-row">
