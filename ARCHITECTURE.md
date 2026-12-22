@@ -217,4 +217,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `163bc87` — Normalized destination bone lookup (`shin.L` → `shinL`, `shin.R` → `shinR`) in `mixamo_retarget.js` so knee/shin bones animate with full bend during Mixamo locomotion.
 - `345fa37` — Mapped all 25/25 `male_casual.fbx` bones (including `thumb.01/02` and `f_middle.01` L/R) with full T-pose arm/hand chain calibration.
 - `9b68977` — Replaced base rig with selectable **PSX Male Pack (`male_1..4`)** & **PSX Female Pack (`female_1..4`)** multi-character catalog, canonical Y-up/1.73m normalization, instant pack mesh switching, and Mixamo bone retargeting for both packs.
-- Latest — Fixed Male Pack crossed-arm default pose via `primaryMesh.skeleton.pose()`, bound Mixamo directly to `activeMesh.skeleton.bones` (avoiding FBXLoader duplicate-bone collisions), and added `Cache-Control: no-store` on `/` and `/static/*`.
+- `9e4c1c8` / `7c02b6a` — Added `Cache-Control: no-store` on `/` and `/static/*` and independent UpperArm/LowerArm T-pose calibration for bent-elbow rigs.
+- Latest — Fixed detached/exploding limbs and flat-on-ground bug by removing `skeleton.pose()` on multi-mesh FBX packs and driving only the cached **outermost** bone of each name (`obj.userData.outermostBones`), plus restored `Classic Male` (`male_casual`) alongside `Male 1–4` and `Female 1–4`.

@@ -611,10 +611,35 @@ async function loadCharacterRig(rigId = 'male_1') {
   const activateMeshInPack = (obj) => {
     const targetName = (info.mesh_name || '').toLowerCase();
     rigMeshes = [];
-    bonesByName = {};
-    boneRestQuats = {};
 
-    // First pass: show ONLY the active character mesh (hides other variants & Hat)
+    // Restore saved pack rest pose before toggling active mesh & measuring bounds
+    if (obj.userData.outermostBones && obj.userData.boneRestQuats) {
+      bonesByName = obj.userData.outermostBones;
+      boneRestQuats = obj.userData.boneRestQuats;
+      resetBonesToRest();
+      if (obj.userData.pelvisRestPos && (bonesByName['Hip'] || bonesByName['pelvis'])) {
+        const pBone = bonesByName['Hip'] || bonesByName['pelvis'];
+        pBone.position.copy(obj.userData.pelvisRestPos);
+      }
+    } else {
+      // Collect ONLY the FIRST (outermost) bone of each name in top-down order.
+      // Multi-mesh Blender FBX packs nest duplicate zero-offset bones inside the real outermost bones;
+      // driving the outermost bones moves all variants cleanly with ZERO detached/exploding limbs!
+      bonesByName = {};
+      boneRestQuats = {};
+      obj.traverse((child) => {
+        if (child.isBone && !bonesByName[child.name]) {
+          bonesByName[child.name] = child;
+          boneRestQuats[child.name] = child.quaternion.clone();
+        }
+      });
+      obj.userData.outermostBones = bonesByName;
+      obj.userData.boneRestQuats = boneRestQuats;
+      const pBone = bonesByName['Hip'] || bonesByName['pelvis'];
+      if (pBone) obj.userData.pelvisRestPos = pBone.position.clone();
+    }
+
+    // Show ONLY the active character mesh (hides other variants & Hat)
     obj.traverse((child) => {
       if (child.isMesh) {
         const isTarget = !targetName || child.name.toLowerCase() === targetName;
@@ -625,26 +650,6 @@ async function loadCharacterRig(rigId = 'male_1') {
         }
       }
     });
-
-    // Reset active SkinnedMesh skeleton to its TRUE bind pose (fixes posed/crossed arms in Male Pack FBX!)
-    // and collect bones directly from activeMesh.skeleton.bones (avoids FBXLoader duplicate-bone collisions)
-    const primaryMesh = rigMeshes.find((m) => m.isSkinnedMesh && m.skeleton) || null;
-    if (primaryMesh) {
-      primaryMesh.skeleton.pose();
-      for (const bone of primaryMesh.skeleton.bones) {
-        if (!bonesByName[bone.name]) {
-          bonesByName[bone.name] = bone;
-          boneRestQuats[bone.name] = bone.quaternion.clone();
-        }
-      }
-    } else {
-      obj.traverse((child) => {
-        if (child.isBone && !bonesByName[child.name]) {
-          bonesByName[child.name] = child;
-          boneRestQuats[child.name] = child.quaternion.clone();
-        }
-      });
-    }
 
     // Normalize scale & center so active character stands ~1.73m tall with feet at y=0
     obj.scale.setScalar(1.0);

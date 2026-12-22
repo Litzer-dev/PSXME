@@ -55,6 +55,16 @@ async def no_cache_frontend(request, call_next):
 
 # Character Rig Catalog: PSX Male Pack (4), PSX Female Pack (4), plus legacy male_casual
 RIG_CATALOG: dict[str, dict] = {
+    "male_casual": {
+        "id": "male_casual",
+        "label": "Classic Male",
+        "gender": "male",
+        "fbx_rel": "male_casual.fbx",
+        "geometry_name": None,
+        "mesh_name": "male_player",
+        "default_tex_rel": "man_tex.png",
+        "rotate_x_neg90": False,
+    },
     "male_1": {
         "id": "male_1",
         "label": "Male 1",
