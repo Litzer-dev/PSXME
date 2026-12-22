@@ -89,37 +89,34 @@ def _read_node(data: bytes, p: int):
     return (name, props, children), end_off
 
 
-def _apply_pack_apose(verts: np.ndarray, angle_deg: float = 24.0) -> np.ndarray:
-    """Articulate straight-down pack arms outward by +/-24 deg around shoulder pivots into a true A-pose.
+def _apply_pack_apose(
+    verts: np.ndarray,
+    arm_l_indices: set[int] | None = None,
+    arm_r_indices: set[int] | None = None,
+    angle_deg: float = 24.0,
+) -> np.ndarray:
+    """Articulate pack arm vertices outward by +/-24 deg around shoulder pivots into a true A-pose.
 
-    Matches the user's natural A-pose 1-to-1 so arms have clean separation from the torso with zero shirt bleed.
+    Uses exact FBX Skin Cluster vertex indices (UpperArm/LowerArm/Hand L & R) so hips, coats,
+    and dresses are NEVER touched.
     """
     out = verts.copy()
     rad = np.deg2rad(angle_deg)
-    c, s = float(np.cos(rad)), float(np.sin(rad))
     piv_x, piv_y = 0.165, 1.415
 
-    for sign in (1.0, -1.0):
-        # Rigid solid-arm mask: rotates the ENTIRE arm (inner + outer edge + hand) uniformly by +/-24 deg
-        # without stretching the forearm into a wedge, while leaving torso & hips untouched.
-        sx = out[:, 0] * sign
-        sy = out[:, 1]
-        in_y = (sy >= 0.74) & (sy <= 1.44)
-        # Below y=0.96: robe/hips stay <= 0.179, hands/wrists are >= 0.1805; above y=0.96: torso <= 0.150, arms >= 0.160
-        x_thresh = np.where(sy < 0.96, 0.180, 0.155)
-        mask = in_y & (sx > x_thresh)
-        if not np.any(mask):
+    for sign, idx_set in ((1.0, arm_l_indices), (-1.0, arm_r_indices)):
+        if not idx_set:
             continue
-
-        dx = out[mask, 0] - sign * piv_x
-        dy = out[mask, 1] - piv_y
+        idxs = np.array(sorted(i for i in idx_set if 0 <= i < len(out)), dtype=np.int32)
+        if len(idxs) == 0:
+            continue
+        dx = out[idxs, 0] - sign * piv_x
+        dy = out[idxs, 1] - piv_y
         ang = rad * sign
         ca = float(np.cos(ang))
         sa = float(np.sin(ang))
-        rx = dx * ca - dy * sa
-        ry = dx * sa + dy * ca
-        out[mask, 0] = sign * piv_x + rx
-        out[mask, 1] = piv_y + ry
+        out[idxs, 0] = sign * piv_x + dx * ca - dy * sa
+        out[idxs, 1] = piv_y + dx * sa + dy * ca
     return out
 
 
@@ -145,37 +142,76 @@ def _parse_fbx_geometry(
     pvi = None
     uvs = None
     uv_idx = None
+    target_geom_oid = None
+    objs_by_id: dict[int, tuple] = {}
+    children_of: dict[int, list[int]] = {}
 
     for name, _props, children in nodes:
-        if name != "Objects":
-            continue
-        for cname, cprops, cch in children:
-            if cname != "Geometry":
-                continue
-            g_label = cprops[1].split("\x00")[0] if len(cprops) > 1 and isinstance(cprops[1], str) else ""
-            if geometry_name is not None and g_label != geometry_name:
-                continue
-            for gname, gprops, gch in cch:
-                if gname == "Vertices":
-                    t, _, raw = gprops[0]
-                    dtype = "<f8" if t == "d" else "<f4"
-                    verts = np.frombuffer(raw, dtype=dtype).reshape(-1, 3).astype(np.float32)
-                elif gname == "PolygonVertexIndex":
-                    _, _, raw = gprops[0]
-                    pvi = np.frombuffer(raw, dtype="<i4")
-                elif gname == "LayerElementUV":
-                    for uvn, uvp, _ in gch:
-                        if uvn == "UV":
-                            t, _, raw = uvp[0]
-                            dtype = "<f8" if t == "d" else "<f4"
-                            uvs = np.frombuffer(raw, dtype=dtype).reshape(-1, 2).astype(np.float32)
-                        elif uvn == "UVIndex":
-                            _, _, raw = uvp[0]
-                            uv_idx = np.frombuffer(raw, dtype="<i4")
-            break
+        if name == "Objects":
+            for cname, cprops, cch in children:
+                oid = cprops[0] if cprops else None
+                g_label = cprops[1].split("\x00")[0] if len(cprops) > 1 and isinstance(cprops[1], str) else ""
+                if oid is not None:
+                    objs_by_id[oid] = (cname, g_label, cprops[2] if len(cprops) > 2 else "", cch)
+                if cname != "Geometry" or verts is not None:
+                    continue
+                if geometry_name is not None and g_label != geometry_name:
+                    continue
+                target_geom_oid = oid
+                for gname, gprops, gch in cch:
+                    if gname == "Vertices":
+                        t, _, raw = gprops[0]
+                        dtype = "<f8" if t == "d" else "<f4"
+                        verts = np.frombuffer(raw, dtype=dtype).reshape(-1, 3).astype(np.float32)
+                    elif gname == "PolygonVertexIndex":
+                        _, _, raw = gprops[0]
+                        pvi = np.frombuffer(raw, dtype="<i4")
+                    elif gname == "LayerElementUV":
+                        for uvn, uvp, _ in gch:
+                            if uvn == "UV":
+                                t, _, raw = uvp[0]
+                                dtype = "<f8" if t == "d" else "<f4"
+                                uvs = np.frombuffer(raw, dtype=dtype).reshape(-1, 2).astype(np.float32)
+                            elif uvn == "UVIndex":
+                                _, _, raw = uvp[0]
+                                uv_idx = np.frombuffer(raw, dtype="<i4")
+        elif name == "Connections":
+            for _cn, cp, _cc in children:
+                if len(cp) >= 3:
+                    children_of.setdefault(cp[2], []).append(cp[1])
 
     if verts is None or pvi is None or uvs is None:
         raise ValueError(f"Failed to extract mesh vertices/UVs ({geometry_name}) from {fbx_path}")
+
+    # Extract exact left/right arm vertex indices from FBX Skin Cluster deformers
+    arm_l_indices: set[int] = set()
+    arm_r_indices: set[int] = set()
+    if target_geom_oid is not None:
+        for sk_id in children_of.get(target_geom_oid, []):
+            sk = objs_by_id.get(sk_id)
+            if not sk or sk[0] != "Deformer" or sk[2] != "Skin":
+                continue
+            for cl_id in children_of.get(sk_id, []):
+                cl = objs_by_id.get(cl_id)
+                if not cl or cl[0] != "Deformer" or cl[2] != "Cluster":
+                    continue
+                bname = ""
+                for b_id in children_of.get(cl_id, []):
+                    b = objs_by_id.get(b_id)
+                    if b and b[0] == "Model":
+                        bname = b[1]
+                        break
+                is_l = any(k in bname for k in ("UpperArm.L", "LowerArm.L", "Hand.L"))
+                is_r = any(k in bname for k in ("UpperArm.R", "LowerArm.R", "Hand.R"))
+                if not (is_l or is_r):
+                    continue
+                for gn, gp, _ in cl[3]:
+                    if gn == "Indexes":
+                        idxs = np.frombuffer(gp[0][2], dtype="<i4").tolist()
+                        if is_l:
+                            arm_l_indices.update(idxs)
+                        else:
+                            arm_r_indices.update(idxs)
 
     # Convert Blender Z-up (-90 deg X local rotation) to canonical Y-up, +Z-front coordinates
     if rotate_x_neg90:
@@ -194,9 +230,9 @@ def _parse_fbx_geometry(
             axis=-1,
         ).astype(np.float32)
 
-    # Put Male/Female pack rigs (which have straight-down tucked arms) into a clean 24-deg A-pose
+    # Put Male/Female pack rigs into a clean 24-deg A-pose using exact FBX skin cluster arm vertices
     if rotate_x_neg90:
-        verts = _apply_pack_apose(verts, angle_deg=24.0)
+        verts = _apply_pack_apose(verts, arm_l_indices=arm_l_indices, arm_r_indices=arm_r_indices, angle_deg=24.0)
 
     # Fan-triangulate polygons and track per-corner UV indices
     tris = []

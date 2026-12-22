@@ -313,20 +313,35 @@ function configurePSXTexture(tex) {
   return tex;
 }
 
-function applyPackAPoseToPoint(p, isPackRig) {
-  if (!isPackRig) return p;
-  const sy = p.y;
-  if (sy < 0.74 || sy > 1.44) return p;
-  const sign = p.x >= 0 ? 1.0 : -1.0;
-  const sx = p.x * sign;
-  const xThresh = sy < 0.96 ? 0.180 : 0.155;
-  if (sx <= xThresh) return p;
+function getVertexArmSign(mesh, vertIdx, isPackRig) {
+  if (!isPackRig || !mesh.isSkinnedMesh || !mesh.skeleton) return 0;
+  const si = mesh.geometry.attributes.skinIndex;
+  const sw = mesh.geometry.attributes.skinWeight;
+  if (!si || !sw) return 0;
+  const bones = mesh.skeleton.bones;
+  let wL = 0;
+  let wR = 0;
+  for (let c = 0; c < 4; c++) {
+    const w = sw.getComponent(vertIdx, c);
+    if (w <= 0.01) continue;
+    const b = bones[si.getComponent(vertIdx, c)];
+    if (!b) continue;
+    const bn = b.name.toLowerCase();
+    if (bn.includes('upperarml') || bn.includes('lowerarml') || bn.includes('handl')) wL += w;
+    else if (bn.includes('upperarmr') || bn.includes('lowerarmr') || bn.includes('handr')) wR += w;
+  }
+  if (wL > 0.25 && wL >= wR) return 1.0;
+  if (wR > 0.25) return -1.0;
+  return 0;
+}
 
-  const pivX = sign * 0.165;
+function applyPackAPoseToPoint(p, armSign) {
+  if (!armSign) return p;
+  const pivX = armSign * 0.165;
   const pivY = 1.415;
   const dx = p.x - pivX;
   const dy = p.y - pivY;
-  const ang = ((24.0 * Math.PI) / 180.0) * sign;
+  const ang = ((24.0 * Math.PI) / 180.0) * armSign;
   const ca = Math.cos(ang);
   const sa = Math.sin(ang);
   p.x = pivX + dx * ca - dy * sa;
@@ -346,7 +361,7 @@ function buildAtlasUVsForMesh(mesh, isPackRig = true) {
   mesh.userData.origUv = new Float32Array(uvAttr.array);
 
   // Transform rest-pose local vertices into canonical normalized 1.73m world space
-  // and apply the EXACT same 24-deg A-pose arm articulation as backend/fbx_mesh.py
+  // and rotate ONLY exact FBX-skinned arm vertices by +/-24 deg (matches backend/fbx_mesh.py 1-to-1)
   mesh.updateWorldMatrix(true, false);
   const matW = mesh.matrixWorld;
   const count = posAttr.count;
@@ -365,9 +380,9 @@ function buildAtlasUVsForMesh(mesh, isPackRig = true) {
   const fn = new THREE.Vector3();
 
   for (let i = 0; i < count; i += 3) {
-    applyPackAPoseToPoint(v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW), isPackRig);
-    applyPackAPoseToPoint(v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW), isPackRig);
-    applyPackAPoseToPoint(v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW), isPackRig);
+    applyPackAPoseToPoint(v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW), getVertexArmSign(mesh, i, isPackRig));
+    applyPackAPoseToPoint(v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW), getVertexArmSign(mesh, i + 1, isPackRig));
+    applyPackAPoseToPoint(v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW), getVertexArmSign(mesh, i + 2, isPackRig));
 
     e1.subVectors(v1, v0);
     e2.subVectors(v2, v0);
