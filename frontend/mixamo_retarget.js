@@ -225,39 +225,48 @@ export class MixamoRetargeter {
 
   _computeArmTPoseCorrections(dstBones) {
     const fixes = {};
-    const alignLimbToAxis = (upperName, lowerName, chainNames, targetAxis) => {
-      const upper = dstBones[upperName];
-      const lower = dstBones[lowerName];
-      if (!upper || !lower) return;
+    const alignSegment = (fromName, toName, targetAxis) => {
+      const a = dstBones[fromName];
+      const b = dstBones[toName];
+      if (!a || !b) return null;
       const p0 = new THREE.Vector3();
       const p1 = new THREE.Vector3();
-      upper.getWorldPosition(p0);
-      lower.getWorldPosition(p1);
+      a.getWorldPosition(p0);
+      b.getWorldPosition(p1);
       const curDir = p1.sub(p0).normalize();
-      if (curDir.lengthSq() < 0.01) return;
-      const qFix = new THREE.Quaternion().setFromUnitVectors(curDir, targetAxis);
-      for (const name of chainNames) {
-        fixes[name] = qFix.clone();
-      }
+      if (curDir.lengthSq() < 0.01) return null;
+      return new THREE.Quaternion().setFromUnitVectors(curDir, targetAxis);
     };
-    // Mixamo T-pose: LeftArm points +X (character's left), RightArm points -X (character's right)
+
+    // Align UpperArm and LowerArm segments INDEPENDENTLY to Mixamo T-pose (+X left, -X right).
+    // This cleanly uncrosses rigs whose bind pose has bent elbows (like PSX Male Pack).
     const lUpper = dstBones['upperarmleft'] ? 'upperarmleft' : 'upperarml';
     const lLower = dstBones['forearmleft'] ? 'forearmleft' : 'lowerarml';
+    const lHand = dstBones['handleft'] ? 'handleft' : 'handl';
     const rUpper = dstBones['upperarmright'] ? 'upperarmright' : 'upperarmr';
     const rLower = dstBones['forearmright'] ? 'forearmright' : 'lowerarmr';
+    const rHand = dstBones['handright'] ? 'handright' : 'handr';
 
-    alignLimbToAxis(
-      lUpper,
-      lLower,
-      [lUpper, lLower, 'handleft', 'handl', 'thumb01l', 'thumb02l', 'fmiddle01l'],
-      new THREE.Vector3(1, 0, 0)
-    );
-    alignLimbToAxis(
-      rUpper,
-      rLower,
-      [rUpper, rLower, 'handright', 'handr', 'thumb01r', 'thumb02r', 'fmiddle01r'],
-      new THREE.Vector3(-1, 0, 0)
-    );
+    const leftAxis = new THREE.Vector3(1, 0, 0);
+    const rightAxis = new THREE.Vector3(-1, 0, 0);
+
+    const qLU = alignSegment(lUpper, lLower, leftAxis);
+    const qLL = alignSegment(lLower, lHand, leftAxis) || qLU;
+    if (qLU) fixes[lUpper] = qLU;
+    if (qLL) {
+      for (const n of [lLower, lHand, 'thumb01l', 'thumb02l', 'fmiddle01l']) {
+        fixes[n] = qLL.clone();
+      }
+    }
+
+    const qRU = alignSegment(rUpper, rLower, rightAxis);
+    const qRL = alignSegment(rLower, rHand, rightAxis) || qRU;
+    if (qRU) fixes[rUpper] = qRU;
+    if (qRL) {
+      for (const n of [rLower, rHand, 'thumb01r', 'thumb02r', 'fmiddle01r']) {
+        fixes[n] = qRL.clone();
+      }
+    }
     return fixes;
   }
 
