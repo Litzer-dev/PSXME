@@ -46,8 +46,8 @@ LM_L_ANKLE = 27
 LM_R_ANKLE = 28
 
 # Exact anatomical anchor positions in normalized 1.73m world (X, Y) meters
-# 'pack'    = PSX Male Pack (Male 1-4) & PSX Female Pack (Female 1-4) — narrower tucked arms & stance
-# 'classic' = Legacy male_casual.fbx — wider A-pose arms & stance
+# 'pack'    = PSX Male Pack (Male 1-4) & PSX Female Pack (Female 1-4) articulated into a clean 24-deg A-pose
+# 'classic' = Legacy male_casual.fbx — natural A-pose
 RIG_LANDMARK_PROFILES: dict[str, dict[int, tuple[float, float]]] = {
     "pack": {
         LM_NOSE: (0.000, 1.560),
@@ -57,10 +57,10 @@ RIG_LANDMARK_PROFILES: dict[str, dict[int, tuple[float, float]]] = {
         LM_MOUTH_R: (-0.019, 1.530),
         LM_L_SHOULDER: (0.172, 1.400),
         LM_R_SHOULDER: (-0.172, 1.400),
-        LM_L_ELBOW: (0.202, 1.135),
-        LM_R_ELBOW: (-0.202, 1.135),
-        LM_L_WRIST: (0.208, 0.885),
-        LM_R_WRIST: (-0.208, 0.885),
+        LM_L_ELBOW: (0.285, 1.155),
+        LM_R_ELBOW: (-0.285, 1.155),
+        LM_L_WRIST: (0.355, 0.915),
+        LM_R_WRIST: (-0.355, 0.915),
         LM_L_HIP: (0.098, 0.945),
         LM_R_HIP: (-0.098, 0.945),
         LM_L_KNEE: (0.092, 0.505),
@@ -98,7 +98,7 @@ class AlignParams:
     offset_y: float = 0.0      # Normalized canvas units (-1..1)
     stretch_x: float = 1.0     # Horizontal width adjustment (0.6..1.5)
     flip_x: bool = False
-    pose_warp: float = 0.92    # 0.0 = rigid align only, 1.0 = exact TPS joint lock to rig
+    pose_warp: float = 0.45    # Gentle limb refinement (face kept undistorted since rig matches user's A-pose)
 
 
 def _get_rembg_session(model_name: str):
@@ -239,35 +239,32 @@ def compute_auto_align(
     is_back: bool = False,
     rig_profile: str = "pack",
 ) -> AlignParams:
-    """Compute pose-guided auto-alignment placing head/shoulders/hips/ankles onto the active rig."""
+    """Scale and fit the user 100% flush head-to-toe into the active A-pose rig frame."""
     h, w = rgba.shape[:2]
     base_scale = CANVAS_H / float(h)
 
-    # 1. Prefer high-accuracy pose-landmark alignment when shoulders & ankles are detected
-    if landmarks:
-        needed = [LM_L_SHOULDER, LM_R_SHOULDER, LM_L_ANKLE, LM_R_ANKLE]
-        if all(idx in landmarks and landmarks[idx][2] >= 0.35 for idx in needed):
-            rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
+    # Always measure exact foreground head-top to feet-bottom so the user fills 100% of the rig frame!
+    alpha = rgba[:, :, 3]
+    fg = alpha > 50
+    has_fg = np.count_nonzero(fg) >= (h * w * 0.01)
 
-            # Vertical span: shoulders (or nose if visible) to ankles
-            sh_y_src = 0.5 * (landmarks[LM_L_SHOULDER][1] + landmarks[LM_R_SHOULDER][1])
-            an_y_src = 0.5 * (landmarks[LM_L_ANKLE][1] + landmarks[LM_R_ANKLE][1])
-            sh_y_dst = 0.5 * (rig_lm[LM_L_SHOULDER][1] + rig_lm[LM_R_SHOULDER][1])
-            an_y_dst = 0.5 * (rig_lm[LM_L_ANKLE][1] + rig_lm[LM_R_ANKLE][1])
+    target_y_top = rig_bounds["y_top"] * CANVAS_H
+    target_y_bot = rig_bounds["y_bot"] * CANVAS_H
+    target_h = target_y_bot - target_y_top
+    target_cy = 0.5 * (target_y_top + target_y_bot)
+    target_cx = CANVAS_W * 0.5
 
-            src_span_y = max(20.0, an_y_src - sh_y_src)
-            dst_span_y = max(20.0, an_y_dst - sh_y_dst)
-            px_scale = dst_span_y / src_span_y
-            scale = px_scale / base_scale
+    if has_fg:
+        ys, xs = np.where(fg)
+        y0 = float(np.percentile(ys, 0.3))
+        y1 = float(np.percentile(ys, 99.7))
+        person_h = max(20.0, y1 - y0)
+        person_cy = 0.5 * (y0 + y1)
+        px_scale = target_h / person_h
+        scale = px_scale / base_scale
 
-            # Horizontal width fit using shoulder width
-            sh_w_src = abs(landmarks[LM_L_SHOULDER][0] - landmarks[LM_R_SHOULDER][0])
-            sh_w_dst = abs(rig_lm[LM_L_SHOULDER][0] - rig_lm[LM_R_SHOULDER][0])
-            stretch_x = 1.0
-            if sh_w_src > 10.0:
-                stretch_x = float(np.clip(sh_w_dst / (sh_w_src * px_scale), 0.78, 1.28))
-
-            # Center X/Y using torso midpoint (shoulders + hips if available)
+        # Center horizontally on torso midline when pose is detected, otherwise silhouette center
+        if landmarks and all(k in landmarks and landmarks[k][2] >= 0.35 for k in (LM_L_SHOULDER, LM_R_SHOULDER)):
             if LM_L_HIP in landmarks and LM_R_HIP in landmarks:
                 cx_src = 0.25 * (
                     landmarks[LM_L_SHOULDER][0]
@@ -278,62 +275,30 @@ def compute_auto_align(
             else:
                 cx_src = 0.5 * (landmarks[LM_L_SHOULDER][0] + landmarks[LM_R_SHOULDER][0])
 
-            cy_src = 0.5 * (sh_y_src + an_y_src)
-            cy_dst = 0.5 * (sh_y_dst + an_y_dst)
+            # Match shoulder width gently while keeping natural body & face proportions
+            rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
+            sh_w_src = abs(landmarks[LM_L_SHOULDER][0] - landmarks[LM_R_SHOULDER][0])
+            sh_w_dst = abs(rig_lm[LM_L_SHOULDER][0] - rig_lm[LM_R_SHOULDER][0])
+            stretch_x = float(np.clip(sh_w_dst / max(sh_w_src * px_scale, 10.0), 0.88, 1.14))
+        else:
+            x0 = float(np.percentile(xs, 1.0))
+            x1 = float(np.percentile(xs, 99.0))
+            cx_src = 0.5 * (x0 + x1)
+            stretch_x = 1.0
 
-            dx_px = (CANVAS_W * 0.5) - (cx_src - w * 0.5) * (px_scale * stretch_x) - CANVAS_W * 0.5
-            dy_px = cy_dst - (cy_src - h * 0.5) * px_scale - CANVAS_H * 0.5
+        dx_px = target_cx - (cx_src - w * 0.5) * (px_scale * stretch_x) - CANVAS_W * 0.5
+        dy_px = target_cy - (person_cy - h * 0.5) * px_scale - CANVAS_H * 0.5
 
-            return AlignParams(
-                scale=float(np.clip(scale, 0.25, 4.0)),
-                offset_x=float(np.clip(dx_px / CANVAS_W, -0.8, 0.8)),
-                offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
-                stretch_x=round(stretch_x, 3),
-                flip_x=False,
-                pose_warp=0.92,
-            )
+        return AlignParams(
+            scale=float(np.clip(scale, 0.25, 4.0)),
+            offset_x=float(np.clip(dx_px / CANVAS_W, -0.8, 0.8)),
+            offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
+            stretch_x=round(stretch_x, 3),
+            flip_x=False,
+            pose_warp=0.45,
+        )
 
-    # 2. Fallback: alpha silhouette bounding box alignment
-    alpha = rgba[:, :, 3]
-    fg = alpha > 40
-    if np.count_nonzero(fg) < (h * w * 0.01):
-        y0, y1, x0, x1 = 0, h - 1, 0, w - 1
-    else:
-        ys, xs = np.where(fg)
-        y0 = int(np.percentile(ys, 0.5))
-        y1 = int(np.percentile(ys, 99.5))
-        x0 = int(np.percentile(xs, 1.0))
-        x1 = int(np.percentile(xs, 99.0))
-
-    person_h = max(1, y1 - y0)
-    person_w = max(1, x1 - x0)
-    person_cx = (x0 + x1) * 0.5
-    person_cy = (y0 + y1) * 0.5
-
-    target_y_top = rig_bounds["y_top"] * CANVAS_H
-    target_y_bot = rig_bounds["y_bot"] * CANVAS_H
-    target_h = target_y_bot - target_y_top
-    target_cy = (target_y_top + target_y_bot) * 0.5
-    target_cx = CANVAS_W * 0.5
-
-    needed_px_scale = target_h / float(person_h)
-    scale = needed_px_scale / base_scale
-
-    dx_px = target_cx - (person_cx - w * 0.5) * (base_scale * scale) - CANVAS_W * 0.5
-    dy_px = target_cy - (person_cy - h * 0.5) * (base_scale * scale) - CANVAS_H * 0.5
-
-    rig_w_px = (rig_bounds["x_max"] - rig_bounds["x_min"]) * CANVAS_W
-    scaled_w_px = person_w * (base_scale * scale)
-    stretch_x = float(np.clip(rig_w_px / scaled_w_px, 0.85, 1.18)) if scaled_w_px > 10 else 1.0
-
-    return AlignParams(
-        scale=float(np.clip(scale, 0.25, 4.0)),
-        offset_x=float(np.clip(dx_px / CANVAS_W, -0.8, 0.8)),
-        offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
-        stretch_x=round(stretch_x, 3),
-        flip_x=False,
-        pose_warp=0.92,
-    )
+    return AlignParams(scale=1.0, offset_x=0.0, offset_y=0.0, stretch_x=1.0, flip_x=False, pose_warp=0.45)
 
 
 def _apply_tps_pose_warp(
@@ -432,8 +397,8 @@ def render_aligned_canvas(
         for idx, (lx, ly, vis) in landmarks.items():
             if vis < 0.40 or idx not in rig_lm:
                 continue
-            # Skip facial landmarks on back photo (face isn't visible)
-            if is_back and idx in (LM_NOSE, LM_L_EYE, LM_R_EYE, LM_MOUTH_L, LM_MOUTH_R):
+            # Exclude facial features from body TPS warp so the face stays 100% natural and undistorted!
+            if idx in (LM_NOSE, LM_L_EYE, LM_R_EYE, LM_MOUTH_L, LM_MOUTH_R):
                 continue
             px = (w - 1.0 - lx) if align.flip_x else lx
             cx = px * sx + tx

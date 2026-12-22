@@ -89,6 +89,41 @@ def _read_node(data: bytes, p: int):
     return (name, props, children), end_off
 
 
+def _apply_pack_apose(verts: np.ndarray, angle_deg: float = 24.0) -> np.ndarray:
+    """Articulate straight-down pack arms outward by +/-24 deg around shoulder pivots into a true A-pose.
+
+    Matches the user's natural A-pose 1-to-1 so arms have clean separation from the torso with zero shirt bleed.
+    """
+    out = verts.copy()
+    rad = np.deg2rad(angle_deg)
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    piv_x, piv_y = 0.165, 1.415
+
+    for sign in (1.0, -1.0):
+        # Smooth arm mask: outside torso (|x| >= 0.145 -> 0.175) and within arm Y band [0.72, 1.46]
+        sx = out[:, 0] * sign
+        sy = out[:, 1]
+        in_y = (sy >= 0.72) & (sy <= 1.46)
+        w_x = np.clip((sx - 0.145) / 0.030, 0.0, 1.0)
+        w_y_top = np.clip((1.46 - sy) / 0.055, 0.0, 1.0)
+        w = np.where(in_y, w_x * w_y_top, 0.0)
+        mask = w > 0.001
+        if not np.any(mask):
+            continue
+
+        dx = out[mask, 0] - sign * piv_x
+        dy = out[mask, 1] - piv_y
+        # Rotate outward around Z axis: +angle for +X (left arm), -angle for -X (right arm)
+        ang = rad * sign * w[mask]
+        ca = np.cos(ang)
+        sa = np.sin(ang)
+        rx = dx * ca - dy * sa
+        ry = dx * sa + dy * ca
+        out[mask, 0] = sign * piv_x + rx
+        out[mask, 1] = piv_y + ry
+    return out
+
+
 def _parse_fbx_geometry(
     fbx_path: Path,
     geometry_name: str | None = None,
@@ -159,6 +194,10 @@ def _parse_fbx_geometry(
             [(verts[:, 0] - cx) * scale, (verts[:, 1] - vmin[1]) * scale, (verts[:, 2] - cz) * scale],
             axis=-1,
         ).astype(np.float32)
+
+    # Put Male/Female pack rigs (which have straight-down tucked arms) into a clean 24-deg A-pose
+    if rotate_x_neg90:
+        verts = _apply_pack_apose(verts, angle_deg=24.0)
 
     # Fan-triangulate polygons and track per-corner UV indices
     tris = []

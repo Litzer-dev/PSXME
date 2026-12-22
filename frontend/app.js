@@ -24,7 +24,7 @@ const state = {
 };
 
 function defaultAlign() {
-  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false, pose_warp: 0.92 };
+  return { scale: 1.0, offset_x: 0.0, offset_y: 0.0, stretch_x: 1.0, flip_x: false, pose_warp: 0.45 };
 }
 
 // ---------- DOM refs ----------
@@ -313,7 +313,30 @@ function configurePSXTexture(tex) {
   return tex;
 }
 
-function buildAtlasUVsForMesh(mesh) {
+function applyPackAPoseToPoint(p, isPackRig) {
+  if (!isPackRig) return p;
+  const sy = p.y;
+  if (sy < 0.72 || sy > 1.46) return p;
+  const sign = p.x >= 0 ? 1.0 : -1.0;
+  const sx = p.x * sign;
+  const wX = Math.max(0, Math.min(1, (sx - 0.145) / 0.030));
+  const wYTop = Math.max(0, Math.min(1, (1.46 - sy) / 0.055));
+  const w = wX * wYTop;
+  if (w <= 0.001) return p;
+
+  const pivX = sign * 0.165;
+  const pivY = 1.415;
+  const dx = p.x - pivX;
+  const dy = p.y - pivY;
+  const ang = ((24.0 * Math.PI) / 180.0) * sign * w;
+  const ca = Math.cos(ang);
+  const sa = Math.sin(ang);
+  p.x = pivX + dx * ca - dy * sa;
+  p.y = pivY + dx * sa + dy * ca;
+  return p;
+}
+
+function buildAtlasUVsForMesh(mesh, isPackRig = true) {
   if (mesh.userData.atlasUv) return;
   if (mesh.geometry.index) {
     mesh.geometry = mesh.geometry.toNonIndexed();
@@ -325,6 +348,7 @@ function buildAtlasUVsForMesh(mesh) {
   mesh.userData.origUv = new Float32Array(uvAttr.array);
 
   // Transform rest-pose local vertices into canonical normalized 1.73m world space
+  // and apply the EXACT same 24-deg A-pose arm articulation as backend/fbx_mesh.py
   mesh.updateWorldMatrix(true, false);
   const matW = mesh.matrixWorld;
   const count = posAttr.count;
@@ -343,9 +367,9 @@ function buildAtlasUVsForMesh(mesh) {
   const fn = new THREE.Vector3();
 
   for (let i = 0; i < count; i += 3) {
-    v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW);
-    v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW);
-    v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW);
+    applyPackAPoseToPoint(v0.fromBufferAttribute(posAttr, i).applyMatrix4(matW), isPackRig);
+    applyPackAPoseToPoint(v1.fromBufferAttribute(posAttr, i + 1).applyMatrix4(matW), isPackRig);
+    applyPackAPoseToPoint(v2.fromBufferAttribute(posAttr, i + 2).applyMatrix4(matW), isPackRig);
 
     e1.subVectors(v1, v0);
     e2.subVectors(v2, v0);
@@ -734,8 +758,9 @@ async function loadCharacterRig(rigId = 'male_1') {
     obj.position.set(-center.x, -box.min.y, -center.z);
     rigRoot.updateMatrixWorld(true);
 
-    // Precompute matching 0%-overlap Front/Back Atlas UVs on each active mesh in normalized rest pose
-    for (const m of rigMeshes) buildAtlasUVsForMesh(m);
+    // Precompute matching 0%-overlap Front/Back Atlas UVs on each active mesh in 24-deg A-pose
+    const isPackRig = state.rigId !== 'male_casual';
+    for (const m of rigMeshes) buildAtlasUVsForMesh(m, isPackRig);
     setRigUVMode(hasCustomPhotos);
 
     removeHairShell();
