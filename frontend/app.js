@@ -319,7 +319,7 @@ function applyPackAPoseToPoint(p, isPackRig) {
   if (sy < 0.74 || sy > 1.44) return p;
   const sign = p.x >= 0 ? 1.0 : -1.0;
   const sx = p.x * sign;
-  const xThresh = sy < 1.04 ? 0.180 : 0.150;
+  const xThresh = sy < 1.02 ? 0.168 : 0.150;
   if (sx <= xThresh) return p;
 
   const pivX = sign * 0.165;
