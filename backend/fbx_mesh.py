@@ -378,10 +378,12 @@ def _render_silhouette(verts: np.ndarray, triangles: np.ndarray, is_back: bool) 
 
 
 def _build_front_back_atlas_uvs(verts: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Generate clean, non-overlapping 2-half Front/Back Atlas UVs (left half = Front, right half = Back).
+    """Generate clean, non-overlapping 2-half Front/Back Atlas UVs with a dedicated High-Density Head Band.
 
-    Eliminates UV stacking/overlap found in multi-character FBX packs (up to 21 overlapping triangles/px)
-    so front torso, back torso, arms, and legs NEVER overwrite each other during baking.
+    - Body zone (v in [0.02, 0.68]): Left half = Front body, Right half = Back body.
+    - Head/Face zone (v in [0.71, 0.98]): Dedicated 3-4x higher texel-density islands for Front Face
+      (u in [0.03, 0.47]) and Back Head (u in [0.53, 0.97]) — classic PS1 character texture layout so
+      eyes, glasses, nose, mouth, and facial hair stay crisp and recognizable.
     """
     v0 = verts[triangles[:, 0]]
     v1 = verts[triangles[:, 1]]
@@ -390,14 +392,27 @@ def _build_front_back_atlas_uvs(verts: np.ndarray, triangles: np.ndarray) -> np.
     is_front = fn[:, 2] >= 0.0  # (T,)
 
     tri_v = verts[triangles]  # (T, 3, 3)
+    tri_cx = tri_v[:, :, 0].mean(axis=1)
+    tri_cy = tri_v[:, :, 1].mean(axis=1)
+    is_head = (tri_cy >= 1.47) & (np.abs(tri_cx) <= 0.115)  # (T,)
+
     wx = np.where(is_front[:, None], tri_v[:, :, 0], -tri_v[:, :, 0])
     wy = tri_v[:, :, 1]
 
-    xn = np.clip((wx - PROJ_X_MIN) / (PROJ_X_MAX - PROJ_X_MIN), 0.0, 1.0)
-    yn = np.clip((wy - PROJ_Y_MIN) / (PROJ_Y_MAX - PROJ_Y_MIN), 0.0, 1.0)
+    # Body UVs (v in [0.02, 0.68])
+    bxn = np.clip((wx - PROJ_X_MIN) / (PROJ_X_MAX - PROJ_X_MIN), 0.0, 1.0)
+    byn = np.clip((wy + 0.06) / 1.62, 0.0, 1.0)
+    bu = np.where(is_front[:, None], 0.02 + bxn * 0.46, 0.52 + bxn * 0.46)
+    bv = 0.02 + byn * 0.66
 
-    u = np.where(is_front[:, None], 0.02 + xn * 0.46, 0.52 + xn * 0.46)
-    v = 0.02 + yn * 0.96
+    # Dedicated High-Density Head/Face UVs (v in [0.71, 0.98])
+    hxn = np.clip((wx + 0.115) / 0.230, 0.0, 1.0)
+    hyn = np.clip((wy - 1.440) / 0.300, 0.0, 1.0)
+    hu = np.where(is_front[:, None], 0.03 + hxn * 0.44, 0.53 + hxn * 0.44)
+    hv = 0.71 + hyn * 0.27
+
+    u = np.where(is_head[:, None], hu, bu)
+    v = np.where(is_head[:, None], hv, bv)
     return np.stack([u, v], axis=-1).astype(np.float32)
 
 

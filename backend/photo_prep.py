@@ -17,6 +17,7 @@ from .hardware import HARDWARE
 # Supported local rembg models ordered by quality/speed
 CUTOUT_MODELS = {
     "birefnet-portrait": "birefnet-portrait",
+    "bria-rmbg": "bria-rmbg",
     "isnet-general-use": "isnet-general-use",
     "u2net_human_seg": "u2net_human_seg",
     "u2netp": "u2netp",
@@ -50,11 +51,11 @@ LM_R_ANKLE = 28
 # 'classic' = Legacy male_casual.fbx — natural A-pose
 RIG_LANDMARK_PROFILES: dict[str, dict[int, tuple[float, float]]] = {
     "pack": {
-        LM_NOSE: (0.000, 1.560),
-        LM_L_EYE: (0.025, 1.595),
-        LM_R_EYE: (-0.025, 1.595),
-        LM_MOUTH_L: (0.019, 1.530),
-        LM_MOUTH_R: (-0.019, 1.530),
+        LM_NOSE: (0.000, 1.595),
+        LM_L_EYE: (0.025, 1.622),
+        LM_R_EYE: (-0.025, 1.622),
+        LM_MOUTH_L: (0.019, 1.560),
+        LM_MOUTH_R: (-0.019, 1.560),
         LM_L_SHOULDER: (0.172, 1.400),
         LM_R_SHOULDER: (-0.172, 1.400),
         LM_L_ELBOW: (0.285, 1.155),
@@ -101,12 +102,19 @@ class AlignParams:
     pose_warp: float = 0.45    # Gentle limb refinement (face kept undistorted since rig matches user's A-pose)
 
 
-def _get_rembg_session(model_name: str):
+def _get_rembg_session(model_name: str, force_cpu: bool = False):
     key = CUTOUT_MODELS.get(model_name, DEFAULT_CUTOUT_MODEL)
-    if key not in _REMBG_SESSIONS:
+    # DirectML's DmlGraphFusionHelper throws E_OUTOFMEMORY (0x8007000E) on BiRefNet Swin-Transformer fused nodes;
+    # run BiRefNet on CPU while keeping ISNet / U2Net Human Seg / U2Netp accelerated on DirectML GPU.
+    use_cpu = force_cpu or (
+        key.startswith("birefnet") and HARDWARE.active_provider == "DmlExecutionProvider"
+    )
+    providers = ["CPUExecutionProvider"] if use_cpu else HARDWARE.ort_providers
+    cache_key = f"{key}:{'cpu' if use_cpu else 'gpu'}"
+    if cache_key not in _REMBG_SESSIONS:
         from rembg import new_session
-        _REMBG_SESSIONS[key] = new_session(key, providers=HARDWARE.ort_providers)
-    return _REMBG_SESSIONS[key]
+        _REMBG_SESSIONS[cache_key] = new_session(key, providers=providers)
+    return _REMBG_SESSIONS[cache_key]
 
 
 def _get_static_pose_heavy():
@@ -114,11 +122,43 @@ def _get_static_pose_heavy():
     if _STATIC_POSE_HEAVY is None:
         _STATIC_POSE_HEAVY = mp.solutions.pose.Pose(
             static_image_mode=True,
-            model_complexity=2,  # Heavy BlazePose for maximum landmark accuracy
-            enable_segmentation=False,
+            model_complexity=2,        # Heavy BlazePose for maximum landmark + human-only mask accuracy
+            enable_segmentation=True,  # Built-in human-only segmentation mask to reject chairs/bags/furniture
             min_detection_confidence=0.45,
         )
     return _STATIC_POSE_HEAVY
+
+
+def _apply_human_mask_gate(rgba: np.ndarray, orig_rgb: np.ndarray) -> np.ndarray:
+    """Gate rembg cutout with MediaPipe Pose Heavy's human-only segmentation mask.
+
+    Keeps rembg's razor-sharp hair/finger edges while deleting non-human background objects
+    (chairs, blankets, curtains, bags) that touch the person's silhouette.
+    """
+    pose = _get_static_pose_heavy()
+    res = pose.process(orig_rgb)
+    if res.segmentation_mask is None:
+        return rgba
+
+    h, w = rgba.shape[:2]
+    seg = res.segmentation_mask
+    if seg.shape[:2] != (h, w):
+        seg = cv2.resize(seg, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    # Strict human-only core + small safety halo (~1.6% of height, ~16-20px) so hair & fingers are never clipped
+    human_bin = (seg > 0.45).astype(np.uint8)
+    if np.count_nonzero(human_bin) < (h * w * 0.02):
+        return rgba
+
+    halo_r = max(9, int(round(min(h, w) * 0.022)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (halo_r * 2 + 1, halo_r * 2 + 1))
+    human_halo = cv2.dilate(human_bin, k).astype(np.float32)
+    human_soft = cv2.GaussianBlur(human_halo, (0, 0), halo_r * 0.35)
+
+    out = rgba.copy()
+    gated_alpha = np.clip(out[:, :, 3].astype(np.float32) * human_soft, 0, 255).astype(np.uint8)
+    out[:, :, 3] = gated_alpha
+    return out
 
 
 def _refine_cutout_rgba(rgba: np.ndarray) -> np.ndarray:
@@ -180,16 +220,20 @@ def load_and_segment_photo(
     if remove_bg and not has_meaningful_alpha:
         from rembg import remove
         pil_rgb = pil_img.convert("RGB")
-        # Try requested heavy model first, fall back cleanly to u2netp if download fails offline
-        tried = [cutout_model]
+        # Try requested model (with automatic CPU retry if GPU provider OOMs), then fallback to isnet / u2netp
+        attempts = [(cutout_model, False), (cutout_model, True)]
+        if cutout_model != "isnet-general-use":
+            attempts.append(("isnet-general-use", False))
         if cutout_model != "u2netp":
-            tried.append("u2netp")
+            attempts.append(("u2netp", False))
         rgba = None
-        for m_name in tried:
+        for m_name, force_cpu in attempts:
             try:
-                session = _get_rembg_session(m_name)
+                session = _get_rembg_session(m_name, force_cpu=force_cpu)
                 out_img = remove(pil_rgb, session=session, post_process_mask=True)
                 rgba = np.asarray(out_img.convert("RGBA"), dtype=np.uint8)
+                # Gate with MediaPipe Heavy human-only segmentation so touching chairs/blankets/objects are removed
+                rgba = _apply_human_mask_gate(rgba, np.asarray(pil_rgb, dtype=np.uint8))
                 rgba = _refine_cutout_rgba(rgba)
                 break
             except Exception:
@@ -261,6 +305,31 @@ def compute_auto_align(
         person_h = max(20.0, y1 - y0)
         person_cy = 0.5 * (y0 + y1)
         px_scale = target_h / person_h
+
+        rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
+
+        # When Nose + Ankles are detected, lock vertical scale & Y directly from Nose -> Ankles!
+        # This prevents voluminous/curly/tall hair from pushing the user's eyes & nose off the 3D head
+        # and guarantees accurate alignment across users of all heights & hairstyles.
+        has_nose = bool(landmarks and LM_NOSE in landmarks and landmarks[LM_NOSE][2] >= 0.40)
+        has_ankles = bool(
+            landmarks
+            and LM_L_ANKLE in landmarks
+            and LM_R_ANKLE in landmarks
+            and min(landmarks[LM_L_ANKLE][2], landmarks[LM_R_ANKLE][2]) >= 0.35
+        )
+        if has_nose and has_ankles:
+            src_nose_y = landmarks[LM_NOSE][1]
+            src_ankle_y = 0.5 * (landmarks[LM_L_ANKLE][1] + landmarks[LM_R_ANKLE][1])
+            dst_nose_y = rig_lm[LM_NOSE][1]
+            dst_ankle_y = 0.5 * (rig_lm[LM_L_ANKLE][1] + rig_lm[LM_R_ANKLE][1])
+            src_span = src_ankle_y - src_nose_y
+            dst_span = dst_ankle_y - dst_nose_y
+            if src_span > 40.0 and dst_span > 40.0:
+                px_scale = dst_span / src_span
+                person_cy = 0.5 * (src_nose_y + src_ankle_y)
+                target_cy = 0.5 * (dst_nose_y + dst_ankle_y)
+
         scale = px_scale / base_scale
 
         # Center horizontally on torso midline when pose is detected, otherwise silhouette center
@@ -276,7 +345,6 @@ def compute_auto_align(
                 cx_src = 0.5 * (landmarks[LM_L_SHOULDER][0] + landmarks[LM_R_SHOULDER][0])
 
             # Match shoulder width gently while keeping natural body & face proportions
-            rig_lm = _get_rig_canvas_landmarks(is_back=is_back, profile=rig_profile)
             sh_w_src = abs(landmarks[LM_L_SHOULDER][0] - landmarks[LM_R_SHOULDER][0])
             sh_w_dst = abs(rig_lm[LM_L_SHOULDER][0] - rig_lm[LM_R_SHOULDER][0])
             stretch_x = float(np.clip(sh_w_dst / max(sh_w_src * px_scale, 10.0), 0.88, 1.14))
@@ -295,7 +363,7 @@ def compute_auto_align(
             offset_y=float(np.clip(dy_px / CANVAS_H, -0.8, 0.8)),
             stretch_x=round(stretch_x, 3),
             flip_x=False,
-            pose_warp=0.45,
+            pose_warp=0.60,
         )
 
     return AlignParams(scale=1.0, offset_x=0.0, offset_y=0.0, stretch_x=1.0, flip_x=False, pose_warp=0.45)
@@ -397,8 +465,9 @@ def render_aligned_canvas(
         for idx, (lx, ly, vis) in landmarks.items():
             if vis < 0.40 or idx not in rig_lm:
                 continue
-            # Exclude facial features from body TPS warp so the face stays 100% natural and undistorted!
-            if idx in (LM_NOSE, LM_L_EYE, LM_R_EYE, LM_MOUTH_L, LM_MOUTH_R):
+            # Keep LM_NOSE as a single rigid head anchor so the face centers cleanly on the 3D head,
+            # while excluding eyes/mouth so facial proportions are NEVER distorted!
+            if idx in (LM_L_EYE, LM_R_EYE, LM_MOUTH_L, LM_MOUTH_R):
                 continue
             px = (w - 1.0 - lx) if align.flip_x else lx
             cx = px * sx + tx

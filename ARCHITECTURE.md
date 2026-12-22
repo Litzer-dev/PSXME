@@ -26,7 +26,8 @@ PSXME/
 ├── assets/
 │   ├── packs/
 │   │   ├── male/            # PSX Male Pack (PSX_Male_Character_Pack.fbx + Character_1..4.png)
-│   │   └── female/          # PSX Female Pack (PSX Female Pack.fbx + Woman_1..4.png)
+│   │   └── female/          # PSX Female Pack (PSX Female Pack.fbx — cleaned bald heads, 0 flipped normals + Woman_1..4.png)
+│   ├── hairstyles/          # 18 modular PSX .glb hairstyles (Hair_01..12 + 6 women's styles Hair_13..18)
 │   ├── animations/          # Extracted Mixamo Locomotion Pack FBXs (idle, walking, running, strafes, turns, jump)
 │   ├── male_casual.fbx      # Legacy single-character FBX
 │   └── man_tex.png          # Legacy reference texture
@@ -58,7 +59,8 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 - **PSX Male Pack** (`assets/packs/male/PSX_Male_Character_Pack.fbx`, FBX v7400, shared `Armature`):
   - `male_1` (`Male_1` / `Cube.001`), `male_2` (`Male_2` / `Cube.002`), `male_3` (`Male_3` / `Cube.003`), `male_4` (`Male_4` / `Cube.004`) — 292–302 vertices each.
 - **PSX Female Pack** (`assets/packs/female/PSX Female Pack.fbx`, FBX v7400, shared `Armature.001`):
-  - `female_1` (`Woman_1` / `Cube.002`), `female_2` (`Woman_2` / `Cube.003`), `female_3` (`Woman_3` / `Cube.004`), `female_4` (`Woman_4` / `Cube.001`) — 310–414 vertices each.
+  - `female_1` (`Woman_1` / `Cube.002`, 310 verts), `female_2` (`Woman_2` / `Cube.003`, 312 verts), `female_3` (`Woman_3` / `Cube.004`, 332 verts), `female_4` (`Woman_4` / `Cube.001`, 323 verts).
+  - Cleaned in Blender: all predetermined built-in hair geometry removed and all 4 female heads unified to an identical symmetrical bald skull (`±0.072m`) with `0` flipped normals (fixed 22 inverted torso normals on `Woman_1` and 4 on `Woman_3`).
 - **Canonical A-Pose Normalization** (`backend/fbx_mesh.py`, `frontend/app.js`):
   - Both Blender-exported packs use `Lcl Rotation = [-90, 0, 0]`; `_parse_fbx_geometry(..., rotate_x_neg90=True, normalize_height=1.73)` converts `(x, y, z) → (x, +z, -y)`, normalizes every character to **`1.73 m` standing height** (`Y = 0` feet, `+Z` Front), and articulates the pack's straight-down arms outward by **`±24°`** around the shoulder pivots (`_apply_pack_apose`) into a true **A-Pose** matching the user's A-Pose 1-to-1.
   - `frontend/app.js` applies the identical `applyPackAPoseToPoint()` formula when generating the 0%-overlap Front/Back Atlas UVs so backend projection and Three.js rendering match to the sub-pixel.
@@ -96,47 +98,52 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 
 ## 4. AI Models & Computer Vision Mechanics
 
-### A. Background Cutout & Edge Refinement (`backend/photo_prep.py`)
+### A. Hybrid Human-Locked Background Cutout (`backend/photo_prep.py`)
 - Uses `rembg` with selectable local models (auto-downloaded and cached on first use):
-  - `birefnet-portrait` (default — highest portrait/hair accuracy)
-  - `isnet-general-use` (sharp edges)
-  - `u2net_human_seg` (full-body human segmentation)
+  - `birefnet-portrait` (default — highest portrait/hair accuracy; auto-routed to CPU on DirectML to avoid DirectML Swin-Transformer `E_OUTOFMEMORY` crash, with automatic CPU fallback on any GPU OOM)
+  - `bria-rmbg` (BRIA RMBG high-precision background removal)
+  - `isnet-general-use` (sharp edges, DirectML GPU-accelerated)
+  - `u2net_human_seg` (full-body human segmentation, DirectML GPU-accelerated)
   - `u2netp` (lightweight fallback)
+- **Human-Only Mask Gate (`_apply_human_mask_gate`)**: Multiplies every `rembg` cutout by MediaPipe Pose Heavy's human-only `segmentation_mask` (`enable_segmentation=True`) with a soft `~2.2%` safety halo, eliminating touching non-human room objects (chairs, towels, curtains, bags) while keeping `rembg`'s sharp hair/finger edges.
 - Post-cutout `_refine_cutout_rgba()` pipeline:
   1. **Largest connected component** filter removes stray background objects.
   2. **Alpha matte tightening** (`(a - 0.08) / 0.86`) removes semi-transparent background halos.
   3. **Edge color decontamination** replaces semi-transparent fringe RGB with nearest solid interior RGB via OpenCV distance transform.
 
 ### B. Pose-Guided Alignment & Thin-Plate Spline Body Warp (`backend/photo_prep.py`)
-- Runs **MediaPipe Pose Heavy (`model_complexity=2`, `static_image_mode=True`)** on uploaded/captured photos to extract 17 landmarks (eyes, nose, mouth, shoulders, elbows, wrists, hips, knees, ankles).
-- Computes rigid auto-alignment (`scale`, `offset_x`, `offset_y`, `stretch_x`) from shoulder-to-ankle span and shoulder width (falling back to alpha bounding box if pose isn't detected).
-- When `pose_warp > 0` (default `0.92`), applies a regularized **Thin-Plate Spline (`scipy.interpolate.RBFInterpolator`, `smoothing=120.0`)** using **per-rig anatomical landmark profiles** (`pack` for Male 1–4 / Female 1–4 with narrower tucked arms `X = ±0.205m`, `classic` for `male_casual.fbx` with wider arms `X = ±0.295m`) so a user's natural A-pose arms lock cleanly onto the active rig's exact forearms with zero torso-shirt bleed.
+- Runs **MediaPipe Pose Heavy (`model_complexity=2`, `static_image_mode=True`, `enable_segmentation=True`)** on uploaded/captured photos to extract 17 landmarks.
+- **Nose-to-Ankle Anatomical Scaling**: When Nose and Ankles are detected, locks vertical scale and Y offset directly from **Nose (`1.595m`) → Ankles (`0.085m`)** so voluminous/curly hair and different user heights never push the face off the 3D head.
+- When `pose_warp > 0` (default `0.60`), applies a regularized **Thin-Plate Spline (`scipy.interpolate.RBFInterpolator`, `smoothing=120.0`)** with `LM_NOSE` as a single rigid head anchor (eyes/mouth excluded to prevent facial distortion) using per-rig anatomical profiles (`pack` vs `classic`).
 
 ### C. Guided AI Webcam Auto-Capture Booth (`backend/pose_tracker.py`, `frontend/app.js`)
 - **Step 1 (`front`) & Step 2 (`back`)**: Streams `320px` probe frames to `POST /api/camera/analyze` using **MediaPipe Pose Heavy (`model_complexity=2`)**. Checks 5 live gates:
-  1. `full_body` — head-to-ankles visible, centered, `52%–94%` frame height.
-  2. `facing` — raw unmirrored shoulder X order (`L_SHOULDER.x > R_SHOULDER.x` for Front, reversed for Back) and non-profile shoulder span.
-  3. `pose` — level shoulders & hips + verified **A-pose** arm abduction angle (`8°–44°` away from sides, straight elbows).
+  1. `full_body` — head-to-ankles visible (`torso_vis >= 0.35`, `ankle_vis >= 0.15` so long/dark pants and back-facing views track reliably), centered, `46%–94%` frame height.
+  2. `facing` — raw unmirrored shoulder X order (`L_SHOULDER.x > R_SHOULDER.x` for Front, reversed for Back) and **true pixel-space aspect-corrected** shoulder-span/height ratio (`>= 0.12`) so 16:9 widescreen webcams never reject narrow/female shoulders.
+  3. `pose` — level shoulders & hips + verified **A-pose** arm abduction angle (`8°–46°` in true pixel-space degrees).
   4. `quality` — Laplacian sharpness ≥ `28.0` and mean brightness ∈ `[42, 230]`.
   5. `stillness` — mean inter-frame landmark displacement ≤ `0.014`.
 - **Streamlined A-Pose Flow**: Default **AI A-Pose Auto-Capture** completes cleanly in 2 steps (**1. Front A-Pose → 2. Back A-Pose**); **AI Side Scan** remains available as an optional standalone button.
 - **Sharpness Burst Capture**: Each capture grabs a full-resolution burst (5 frames body / 3 frames side scan) and sends it to `POST /api/camera/burst-upload`, where `pick_sharpest_frame()` selects the crispest frame by central Laplacian variance.
 
-### D. AI Hair Segmentation & Tapered PSX Hair Mesh (`backend/hair_sculpt.py`)
-- Uses Google's official open-source **MediaPipe Hair Segmenter** (`models/hair_segmenter.tflite`, loaded via `model_asset_buffer` to avoid Windows MediaPipe path bugs).
-- Segments actual hair pixels on a tight head crop (`Y ∈ [1.30, 1.84]`), extracts median hair RGB color, and classifies hair extent (`none` / `spiky` / `curly` / `medium` / `long` / `bun`).
-- Rather than distorting `male_casual.fbx`'s head/face vertices, generates a separate **tapered low-poly PSX hair lock mesh** textured with a 64×64 Bayer-dithered PSX hair strand texture and parented directly to `bonesByName['head']` (so it animates and exports in `.glb`). Defaults to `none` (clean base head) for short haircuts.
+### D. Modular 3D Hairstyles & Hanging-Hair Cleanup (`backend/hair_sculpt.py`, `backend/psx_baker.py`, `frontend/app.js`)
+- **18 Modular PSX `.glb` Hairstyles** (`assets/hairstyles/Hair_01..18.glb`, served via `GET /api/hair/catalog`): 12 imported styles (`Buzz Fade` through `Dreadlocks`) + 6 Blender-sculpted women's styles (`Bob Cut`, `Long Wavy`, `High Ponytail`, `Twin Pigtails`, `Space Buns`, `Pixie Cut`).
+- **Auto-Detection & Auto-Fit**: MediaPipe Hair Segmenter (`models/hair_segmenter.tflite`, loaded via `model_asset_buffer`) extracts median hair RGB and classifies style (`auto` selected by default). `updateHairShellTransform()` measures the active rig's **exact skinned skull bounds** via `SkinnedMesh.getVertexPosition()` so every hairstyle fits `Male 1–4`, `Female 1–4`, and `Classic Male` with ~1.2–1.4 cm clearance and zero forehead clipping.
+- **Hanging-Hair Neck/Shoulder Cleanup (`_clean_hanging_hair`)**: Before baking, inpaints detected hair pixels hanging below the jawline (`Y < 1.545m`) on front and back photos so long hair doesn't smear onto the 3D rig's neck, collar, or upper shirt under modular 3D hair.
 
 ---
 
 ## 5. 3D-to-UV Texture Baking & PSX Graphics Engine
 
 ### Backend Baker (`backend/psx_baker.py` & `backend/fbx_mesh.py`)
-0. **0%-Overlap Front/Back Atlas UV Remapping**: Because the PSX Male/Female Pack FBXs stack up to 21 triangles onto the same UV pixels (causing front/back/arm patches to overwrite each other), `backend/fbx_mesh.py` (`_build_front_back_atlas_uvs`) and `frontend/app.js` (`buildAtlasUVsForMesh`) generate identical non-overlapping 2-half Atlas UVs in normalized `1.73m` rest space: **Left half (`u ∈ [0.02, 0.48]`) = Front (`fn.z ≥ 0`)**, **Right half (`u ∈ [0.52, 0.98]`) = Back (`fn.z < 0`)**. Default pack textures use original FBX UVs; baking user photos switches seamlessly to the 0%-overlap Atlas UVs (and embeds them into exported `.glb` models).
-1. **Shadow Lift & Skin Denoise**: Edge-preserving bilateral filter (`denoise`) + LAB luminance local illumination equalization and shadow recovery (`shadow_lift`) to even out dark lower legs and under-chin shadows.
-2. **Eroded-Interior Voronoi Fill**: Erodes the foreground silhouette inward by `edge_inset` px (default `6px`) before Voronoi distance-transform extrapolation so narrow bare limbs on wider rig geometry always pull clean interior skin/cloth instead of dark silhouette fringe pixels.
+0. **0%-Overlap Front/Back Atlas UV Remapping with Dedicated High-Density Head Band**: `backend/fbx_mesh.py` (`_build_front_back_atlas_uvs`) and `frontend/app.js` (`buildAtlasUVsForMesh`) generate identical non-overlapping Atlas UVs in normalized `1.73m` rest space:
+   - **Body zone (`v ∈ [0.02, 0.68]`)**: Left half (`u ∈ [0.02, 0.48]`) = Front, Right half (`u ∈ [0.52, 0.98]`) = Back.
+   - **Dedicated High-Density Head/Face Band (`v ∈ [0.71, 0.98]`)**: Front Face (`u ∈ [0.03, 0.47]`) and Back Head (`u ∈ [0.53, 0.97]`) — boosts front face resolution ~7.5× to **3,200–3,997 texels** across all 9 rigs (classic PS1 character layout) with zero overlap.
+   - `/assets/` serves `Cache-Control: no-store` with per-boot `?v={BOOT_ID}` query busting on `fbx_url`, `default_texture_url`, and silhouette URLs.
+1. **Hanging-Hair Cleanup, Shadow Lift & Skin Denoise**: Inpaints long hair below the jawline (`Y < 1.545m`), then runs edge-preserving bilateral denoise + LAB luminance local illumination equalization and shadow recovery (`shadow_lift`).
+2. **Eroded-Interior Voronoi Fill**: Erodes the body silhouette inward by `edge_inset` px (default `6px`), using a gentler `2px` inset in the upper head/neck zone (top 28%) so narrow necks, ears, and jawlines keep real skin pixels.
 3. **3D Normal-Weighted Projection**:
-   - Samples `rig.pos_map` and `rig.norm_map` (`256×256`) to blend Front (+Z) and Back (−Z) smoothly via smoothstep on `nz` weighted by interior confidence.
+   - Samples `rig.pos_map` and `rig.norm_map` (`256×256`) to blend Front (+Z) and Back (−Z) smoothly via smoothstep on `nz`. On the head (`Y ≥ 1.47`), pushes the front/back transition behind the ears (`nz ∈ [-0.28, +0.02]`) so dark back-of-head hair never bleeds forward onto the cheeks or temples.
    - Side-profile scans (`face_views.left/right`) blend strictly into the **ear/sideburn zone** (`Y ∈ [1.540, 1.675]`, `Z ∈ [-0.065, +0.022]`, `|nx| > 0.55`) with Reinhard LAB color matching so nose/mouth never smear onto the cheeks and ears never drop onto the neck.
    - Optional manual close-up face (`face_id`) blends via an elliptical facial-oval feather with Reinhard LAB color matching.
 4. **UV Island Padding**: 10-iteration neighbor dilation eliminates dark UV seam bleed.
@@ -178,7 +185,8 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 | `POST /api/camera/analyze` | Evaluates live webcam probe frame (`front`, `back`, `face_center`, `face_left`, `face_right`, `face_up`) |
 | `POST /api/camera/burst-upload` | Picks sharpest burst frame, runs cutout/crop & alignment |
 | `POST /api/bake` | Bakes and returns `256×256` PSX texture PNG from front/back/face views + style params |
-| `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, color, and tapered PSX hair mesh |
+| `GET /api/hair/catalog` | Returns all 18 modular PSX `.glb` hairstyles (`Hair_01..18`) with labels and categories |
+| `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, median RGB color, and matched `.glb` URL |
 | `POST /api/export/gif` | Encodes base64 viewport frames into a loopable palette-optimized `.gif` |
 | `GET /api/gallery` | Lists saved scans (optional `?gender=male\|female`) and returns Male/Female/Total counts |
 | `POST /api/gallery/save` | Saves or updates a scan (photos, rig, alignment, PSX style, hair style, 3D thumbnail) in `gallery/` |
@@ -233,4 +241,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `36ebd02` — Added synchronized **0%-overlap Front/Back Atlas UV remapping** in `fbx_mesh.py` and `app.js`, completely eliminating multi-triangle UV stacking artifacts on `Male 1–4`, `Female 1–4`, and `Classic Male`.
 - `79c4051` / `aaff78a` / `20777b6` — Articulated Male/Female pack geometry & Atlas UVs into a true **24° A-Pose**, added `mixamo.applyAPose()` for 3D A-pose preview, enforced exact head-to-toe frame-fit scaling, and excluded facial landmarks from body TPS warping.
 - `7c4ce4d` / `b0c126a` — Replaced heuristic arm-width thresholds with exact FBX Skin Cluster / `skinIndex` bone weights (`UpperArm/LowerArm/Hand L & R`) and fixed 8.2 cm vertical UV offset in `buildAtlasUVsForMesh()`.
-- Latest — Added persistent **Saved Scans Gallery** (`backend/gallery_store.py`, `/api/gallery/*`, Male & Female tabs) to save, browse, reload/edit, update, rename, and delete PSX character scans across sessions.
+- `e3c82c8` — Added persistent **Saved Scans Gallery** (`backend/gallery_store.py`, `/api/gallery/*`, Male & Female tabs) to save, browse, reload/edit, update, rename, and delete PSX character scans across sessions.
+- Latest — Added **18 modular PSX `.glb` hairstyles** (12 imported + 6 Blender-sculpted women's styles) with `SkinnedMesh.getVertexPosition()` skull auto-fit, cleaned & unified all 4 female bald heads in Blender (`0` flipped normals, removed `Woman_1` belly hole & built-in hair), added **Hybrid Human-Locked Cutout** (`rembg` + MediaPipe human mask gate + `bria-rmbg` + DirectML BiRefNet CPU routing), upgraded face detail ~7.5× via **Dedicated High-Density Head/Face UV Band** + behind-ear seam + hanging-hair neck/shoulder inpainting, fixed 16:9 aspect-ratio shoulder/arm tracking & back-facing ankle visibility, and added Nose-to-Ankle anatomical alignment + `/assets/` cache-busting.

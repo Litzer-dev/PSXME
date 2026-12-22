@@ -57,7 +57,7 @@ app = FastAPI(title="PSXME — PSX Character Rig Texture Studio")
 async def no_cache_frontend(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path == "/" or path.startswith("/static/"):
+    if path == "/" or path.startswith("/static/") or path.startswith("/assets/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
@@ -265,8 +265,8 @@ def get_rig_info(rig_id: str = DEFAULT_RIG_ID):
     spec = RIG_CATALOG[key]
     rig_data, _ = get_rig(key)
     from urllib.parse import quote
-    fbx_url = "/assets/" + quote(spec["fbx_rel"])
-    tex_url = "/assets/" + quote(spec["default_tex_rel"])
+    fbx_url = "/assets/" + quote(spec["fbx_rel"]) + f"?v={BOOT_ID}"
+    tex_url = "/assets/" + quote(spec["default_tex_rel"]) + f"?v={BOOT_ID}"
     return {
         "rig_id": key,
         "rig_name": spec["label"],
@@ -278,8 +278,8 @@ def get_rig_info(rig_id: str = DEFAULT_RIG_ID):
         "hardware": HARDWARE.to_dict(),
         "fbx_url": fbx_url,
         "default_texture_url": tex_url,
-        "silhouette_front_url": f"/api/rig/silhouette/front?rig_id={key}",
-        "silhouette_back_url": f"/api/rig/silhouette/back?rig_id={key}",
+        "silhouette_front_url": f"/api/rig/silhouette/front?rig_id={key}&v={BOOT_ID}",
+        "silhouette_back_url": f"/api/rig/silhouette/back?rig_id={key}&v={BOOT_ID}",
         "catalog": [
             {"id": v["id"], "label": v["label"], "gender": v["gender"]}
             for v in RIG_CATALOG.values()
@@ -507,6 +507,24 @@ def bake_texture(req: BakeRequest):
         media_type="image/png",
         headers={"Content-Disposition": 'inline; filename="man_tex.png"'},
     )
+
+
+@app.get("/api/hair/catalog")
+def get_hair_catalog():
+    hair_dir = ASSETS_DIR / "hairstyles"
+    items = []
+    if hair_dir.exists():
+        for glb in sorted(hair_dir.glob("*.glb")):
+            stem = glb.stem
+            # Pretty label: Hair_13_Bob_Cut -> Bob Cut
+            parts = stem.split("_")
+            label = " ".join(parts[2:]) if len(parts) >= 3 and parts[0] == "Hair" else stem.replace("_", " ")
+            items.append({
+                "id": stem,
+                "label": label,
+                "glb_url": f"/assets/hairstyles/{glb.name}",
+            })
+    return {"items": items}
 
 
 @app.post("/api/hair/fit")

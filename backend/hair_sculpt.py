@@ -290,25 +290,24 @@ def estimate_hair_profile(
         width_excess = half_w - SKULL_HALF_W
         back_drop = max(0.0, 1.48 - y_bot_back)
 
-        # Only recommend extra 3D hair geometry when hair genuinely extends well past a short haircut
-        if back_drop >= 0.11:
-            recommended = "long"
-            style_label = "Long hair"
-        elif back_drop >= 0.055:
-            recommended = "medium"
-            style_label = "Medium layered"
+        # Recommend closest modular GLB hairstyle ID based on AI-segmented hair extent
+        if back_drop >= 0.14:
+            recommended = "Hair_10_Long_Straight"
+            style_label = "Long Straight"
+        elif back_drop >= 0.08:
+            recommended = "Hair_13_Bob_Cut"
+            style_label = "Bob / Medium"
         elif crown_excess >= 0.042 or width_excess >= 0.042:
-            recommended = "curly"
-            style_label = "Curly / fluffy volume"
+            recommended = "Hair_05_Curly_Afro"
+            style_label = "Curly / Afro"
         elif crown_excess >= 0.024:
-            recommended = "spiky"
-            style_label = "Short textured / spiky"
+            recommended = "Hair_02_Messy_Spiky"
+            style_label = "Messy Spiky"
         else:
             recommended = "none"
             style_label = "Short / Base head"
 
     chosen_style = recommended if requested_style == "auto" else requested_style
-    mesh = build_hair_preset_mesh(chosen_style)
 
     return {
         "detected": True,
@@ -316,5 +315,6 @@ def estimate_hair_profile(
         "active_style": chosen_style,
         "style_label": style_label,
         "hair_color": list(hair_color),
-        "mesh": mesh,
+        "glb_url": f"/assets/hairstyles/{chosen_style}.glb" if chosen_style not in ("none", "auto") else None,
+        "mesh": None,
     }

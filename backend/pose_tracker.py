@@ -305,6 +305,7 @@ def analyze_camera_frame(
 
     # 1. Image quality (sharpness & lighting)
     gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
     blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     brightness = float(np.mean(gray))
     sharp_ok = blur_var >= 28.0
@@ -351,8 +352,12 @@ def analyze_camera_frame(
     ra_x, ra_y, ra_v = pt(R_ANKLE)
 
     # 2. Full-body framing check
-    required_vis = [ls_v, rs_v, lh_v, rh_v, la_v, ra_v]
-    all_visible = min(required_vis) >= 0.42
+    # Long/dark pants and back-facing views lower MediaPipe's ankle visibility score even when ankles
+    # are cleanly tracked in frame — use a gentler ankle threshold (0.15) while keeping torso at 0.35.
+    torso_vis = min(ls_v, rs_v, lh_v, rh_v)
+    ankle_vis = min(la_v, ra_v)
+    ankles_in_frame = (ankle_vis >= 0.15) and (max(la_y, ra_y) <= 0.97)
+    all_visible = (torso_vis >= 0.35) and ankles_in_frame
     top_y = min(nose_y - 0.06, ls_y - 0.14)
     bot_y = max(la_y, ra_y) + 0.03
     body_h = bot_y - top_y
@@ -364,16 +369,19 @@ def analyze_camera_frame(
         and min(ls_x, rs_x, lw_x, rw_x) >= 0.02
         and max(ls_x, rs_x, lw_x, rw_x) <= 0.98
     )
-    good_distance = 0.52 <= body_h <= 0.94
-    centered = 0.36 <= center_x <= 0.64
+    good_distance = 0.46 <= body_h <= 0.94
+    centered = 0.35 <= center_x <= 0.65
     full_body_ok = all_visible and in_bounds and good_distance and centered
 
     # 3. Front vs Back orientation check (on raw unmirrored camera frame)
     # Facing camera (front): anatomical LEFT shoulder is on the RIGHT side of image (ls_x > rs_x)
     # Back to camera (back): anatomical LEFT shoulder is on the LEFT side of image (ls_x < rs_x)
+    # Compute shoulder/height ratio in TRUE PIXEL space so 16:9 widescreen webcams don't shrink
+    # narrow/female shoulders below the sideways threshold!
     shoulder_dx = ls_x - rs_x
-    shoulder_span = abs(shoulder_dx)
-    not_sideways = (shoulder_span / max(body_h, 0.1)) >= 0.12
+    shoulder_span_px = abs(shoulder_dx) * float(w)
+    body_h_px = max(body_h * float(h), 1.0)
+    not_sideways = (shoulder_span_px / body_h_px) >= 0.12
     is_front_facing = shoulder_dx > 0.0
     facing_ok = not_sideways and (
         is_front_facing if target_side == "front" else (not is_front_facing)
@@ -381,24 +389,24 @@ def analyze_camera_frame(
 
     # 4. Accurate A-Pose check:
     #    - Level shoulders & hips
-    #    - Arms straight & angled cleanly away from torso (10..42 degrees) so arms never overlap torso shirt!
-    #    - Wrists below elbows and outside hips
+    #    - Arms straight & angled cleanly away from torso (8..46 true degrees) so arms never overlap torso shirt!
+    #    - Wrists below elbows
     le_x, le_y, _ = pt(L_ELBOW)
     re_x, re_y, _ = pt(R_ELBOW)
     shoulders_level = abs(ls_y - rs_y) <= 0.055
     hips_level = abs(lh_y - rh_y) <= 0.06
-    arms_down = (lw_y > le_y + 0.03) and (rw_y > re_y + 0.03) and (le_y > ls_y + 0.03) and (re_y > rs_y + 0.03)
+    arms_down = (lw_y > le_y + 0.025) and (rw_y > re_y + 0.025) and (le_y > ls_y + 0.025) and (re_y > rs_y + 0.025)
 
-    # Measure arm abduction angle from straight down (0 deg = glued to side, 25 deg = ideal A-pose, 90 deg = T-pose)
+    # Measure TRUE geometric arm abduction angle in pixel space (aspect-ratio independent!)
     def arm_angle_deg(sx, sy, wx, wy):
-        dx = abs(wx - sx)
-        dy = max(wy - sy, 1e-4)
+        dx = abs(wx - sx) * float(w)
+        dy = max((wy - sy) * float(h), 1e-4)
         return math.degrees(math.atan2(dx, dy))
 
     l_ang = arm_angle_deg(ls_x, ls_y, lw_x, lw_y)
     r_ang = arm_angle_deg(rs_x, rs_y, rw_x, rw_y)
     arms_too_close = (l_ang < 8.0) or (r_ang < 8.0)
-    arms_too_wide = (l_ang > 44.0) or (r_ang > 44.0)
+    arms_too_wide = (l_ang > 46.0) or (r_ang > 46.0)
     arms_apose = arms_down and (not arms_too_close) and (not arms_too_wide)
     pose_ok = shoulders_level and hips_level and arms_apose
 
@@ -424,7 +432,7 @@ def analyze_camera_frame(
 
     # Priority-ordered coaching guidance
     if not all_visible or not in_bounds:
-        if bot_y > 0.98 or min(la_v, ra_v) < 0.42:
+        if bot_y > 0.98 or not ankles_in_frame:
             guidance = "Step back so your feet are in frame"
         elif top_y < 0.02:
             guidance = "Step back so your full head is visible"

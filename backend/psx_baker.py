@@ -94,17 +94,18 @@ def _voronoi_fill_foreground(
 
     # Erode silhouette inward by edge_inset pixels so dark silhouette fringe/shadow pixels are NEVER extrapolated
     # onto wider parts of the rig (like outer shins, ankles, or shoulders).
+    # Use a gentler 2px inset in the upper head/neck zone (top 28% of canvas) so narrow necks, ears, and
+    # jawlines keep their real skin pixels instead of extrapolating dark hair or shirt collars.
     inset = max(0, int(edge_inset))
     if inset > 0:
         k_size = inset * 2 + 1
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
         eroded_fg = cv2.erode(raw_fg.astype(np.uint8), kernel) > 0
-        # Keep eroded mask only if it preserves enough body area (guard against thin wrists/fingers)
-        # Union eroded interior with a milder 2px erosion on thin extremities
-        thin_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        thin_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         mild_fg = cv2.erode(raw_fg.astype(np.uint8), thin_kernel) > 0
-        # Use eroded_fg where available; fallback to mild_fg if erosion wiped out a region
         core_fg = eroded_fg if np.count_nonzero(eroded_fg) > (np.count_nonzero(raw_fg) * 0.45) else mild_fg
+        head_cut_y = int(round(rgba.shape[0] * 0.28))
+        core_fg[:head_cut_y, :] = mild_fg[:head_cut_y, :]
     else:
         core_fg = raw_fg
 
@@ -249,16 +250,10 @@ def _apply_psx_style(rgb: np.ndarray, face_mask: np.ndarray, style: PSXStylePara
         else:
             face_q = _quantize_psx_rgb(img_u8, style)
 
-        # Blend face detail cleanly over the face UV island
+        # Use crisp higher-tier PSX pixels cleanly over the dedicated head/face UV island
+        # (no ghostly alpha-blend with the coarser body downscale!)
         f_mask = cv2.dilate(face_mask.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        alpha = float(np.clip(style.face_boost, 0.0, 1.0))
-        if alpha >= 0.9:
-            body_q[f_mask] = face_q[f_mask]
-        else:
-            body_q[f_mask] = np.round(
-                body_q[f_mask].astype(np.float32) * (1.0 - alpha)
-                + face_q[f_mask].astype(np.float32) * alpha
-            ).astype(np.uint8)
+        body_q[f_mask] = face_q[f_mask]
 
     return body_q
 
@@ -282,6 +277,44 @@ def _reinhard_lab_match(src_rgb_pts: np.ndarray, dst_rgb_pts: np.ndarray) -> np.
     )[0].astype(np.float32)
 
 
+def _clean_hanging_hair(canvas_rgba: np.ndarray) -> np.ndarray:
+    """Inpaint long hair hanging below the jawline (neck, collar, shoulders) using MediaPipe Hair Segmenter.
+
+    Keeps the face (eyes, nose, mouth, cheeks) untouched while preventing long/shoulder-length hair
+    from painting dark smears onto the 3D rig's neck, collar, and upper shirt under modular 3D hair.
+    """
+    try:
+        from .hair_sculpt import _segment_hair_on_canvas
+
+        hair_mask, _ = _segment_hair_on_canvas(canvas_rgba)
+        if not np.any(hair_mask):
+            return canvas_rgba
+
+        # Only clean hair hanging BELOW the jawline (world Y < 1.545m -> neck, collar, upper shoulders)
+        _, jaw_y_arr = world_to_canvas(np.array([0.0]), np.array([1.545]))
+        jaw_y = int(np.clip(round(float(jaw_y_arr[0])), 0, CANVAS_H - 1))
+
+        hang_mask = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+        hang_mask[jaw_y:, :] = (hair_mask[jaw_y:, :] & (canvas_rgba[jaw_y:, :, 3] > 60)).astype(np.uint8) * 255
+        if np.count_nonzero(hang_mask) < 40:
+            return canvas_rgba
+
+        # Dilate slightly to catch dark hair fringe around neck/collar
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        hang_dilated = cv2.dilate(hang_mask, k)
+        # Keep inpainting strictly inside the foreground silhouette
+        hang_dilated[canvas_rgba[:, :, 3] <= 60] = 0
+        if np.count_nonzero(hang_dilated) < 40:
+            return canvas_rgba
+
+        out = canvas_rgba.copy()
+        rgb_inpainted = cv2.inpaint(out[:, :, :3], hang_dilated, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
+        out[:, :, :3] = rgb_inpainted
+        return out
+    except Exception:
+        return canvas_rgba
+
+
 def bake_psx_texture(
     rig: RigMeshData,
     front_canvas_rgba: np.ndarray | None,
@@ -299,14 +332,17 @@ def bake_psx_texture(
     if back_canvas_rgba is None:
         back_canvas_rgba = cv2.flip(front_canvas_rgba, 1)
 
+    front_clean = _clean_hanging_hair(front_canvas_rgba)
+    back_clean = _clean_hanging_hair(back_canvas_rgba)
+
     front_rgb, front_conf = _voronoi_fill_foreground(
-        front_canvas_rgba,
+        front_clean,
         edge_inset=style.edge_inset,
         shadow_lift=style.shadow_lift,
         denoise=style.denoise,
     )
     back_rgb, back_conf = _voronoi_fill_foreground(
-        back_canvas_rgba,
+        back_clean,
         edge_inset=style.edge_inset,
         shadow_lift=style.shadow_lift,
         denoise=style.denoise,
@@ -330,10 +366,18 @@ def bake_psx_texture(
     blend_w = max(0.02, float(style.seam_blend))
     t = np.clip((nz + blend_w) / (2.0 * blend_w), 0.0, 1.0)
     w_front = t * t * (3.0 - 2.0 * t)
+
+    # On the head/face (Y >= 1.47), push the front/back transition behind the ears (nz in [-0.28, +0.02])
+    # so dark back-of-head hair NEVER bleeds forward onto the cheeks, temples, or jawline!
+    is_head_px = pos[:, 1] >= 1.47
+    if np.any(is_head_px):
+        th = np.clip((nz[is_head_px] + 0.28) / 0.30, 0.0, 1.0)
+        w_front[is_head_px] = th * th * (3.0 - 2.0 * th)
+
     w_back = 1.0 - w_front
 
-    # Bias toward whichever side actually had solid interior pixels at the side seam
-    side_zone = (nz > -blend_w) & (nz < blend_w)
+    # Bias toward whichever side actually had solid interior pixels at the side seam (body only; keep head pure front)
+    side_zone = (nz > -blend_w) & (nz < blend_w) & (~is_head_px)
     if np.any(side_zone):
         wf = w_front[side_zone] * (0.20 + 0.80 * w_front_conf[side_zone])
         wb = w_back[side_zone] * (0.20 + 0.80 * w_back_conf[side_zone])
