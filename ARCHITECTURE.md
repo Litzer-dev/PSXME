@@ -18,6 +18,7 @@
 ```
 PSXME/
 ├── ARCHITECTURE.md          # Single source of truth (this file)
+├── ROADMAP.md               # Feature roadmap & open-source AI upgrade guide
 ├── README.md                # Quick-start guide
 ├── run.py                   # 1-command launcher (prints GPU info, starts server on :8420, opens browser)
 ├── requirements.txt         # Python dependencies
@@ -242,4 +243,5 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `79c4051` / `aaff78a` / `20777b6` — Articulated Male/Female pack geometry & Atlas UVs into a true **24° A-Pose**, added `mixamo.applyAPose()` for 3D A-pose preview, enforced exact head-to-toe frame-fit scaling, and excluded facial landmarks from body TPS warping.
 - `7c4ce4d` / `b0c126a` — Replaced heuristic arm-width thresholds with exact FBX Skin Cluster / `skinIndex` bone weights (`UpperArm/LowerArm/Hand L & R`) and fixed 8.2 cm vertical UV offset in `buildAtlasUVsForMesh()`.
 - `e3c82c8` — Added persistent **Saved Scans Gallery** (`backend/gallery_store.py`, `/api/gallery/*`, Male & Female tabs) to save, browse, reload/edit, update, rename, and delete PSX character scans across sessions.
-- Latest — Added **18 modular PSX `.glb` hairstyles** (12 imported + 6 Blender-sculpted women's styles) with `SkinnedMesh.getVertexPosition()` skull auto-fit, cleaned & unified all 4 female bald heads in Blender (`0` flipped normals, removed `Woman_1` belly hole & built-in hair), added **Hybrid Human-Locked Cutout** (`rembg` + MediaPipe human mask gate + `bria-rmbg` + DirectML BiRefNet CPU routing), upgraded face detail ~7.5× via **Dedicated High-Density Head/Face UV Band** + behind-ear seam + hanging-hair neck/shoulder inpainting, fixed 16:9 aspect-ratio shoulder/arm tracking & back-facing ankle visibility, and added Nose-to-Ankle anatomical alignment + `/assets/` cache-busting.
+- `2e03ae4` — Added **18 modular PSX `.glb` hairstyles** (12 imported + 6 Blender-sculpted women's styles) with `SkinnedMesh.getVertexPosition()` skull auto-fit, cleaned & unified all 4 female bald heads in Blender (`0` flipped normals, removed `Woman_1` belly hole & built-in hair), added **Hybrid Human-Locked Cutout** (`rembg` + MediaPipe human mask gate + `bria-rmbg` + DirectML BiRefNet CPU routing), upgraded face detail ~7.5× via **Dedicated High-Density Head/Face UV Band** + behind-ear seam + hanging-hair neck/shoulder inpainting, fixed 16:9 aspect-ratio shoulder/arm tracking & back-facing ankle visibility, and added Nose-to-Ankle anatomical alignment + `/assets/` cache-busting.
+- Latest — Added `ROADMAP.md` documenting planned features, priority upgrades, and local open-source AI models/tools for PSXME.
