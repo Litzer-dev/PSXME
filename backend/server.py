@@ -33,6 +33,7 @@ from .gallery_store import (
 )
 from .hair_sculpt import estimate_hair_profile
 from .hardware import HARDWARE
+from .mixamo_fbx_export import convert_glb_to_mixamo_fbx
 from .photo_prep import (
     DEFAULT_CUTOUT_MODEL,
     AlignParams,
@@ -712,6 +713,22 @@ def api_gallery_delete(scan_id: str):
     if not delete_scan(scan_id):
         raise HTTPException(status_code=404, detail="Scan not found")
     return {"deleted": True, "id": scan_id}
+
+
+@app.post("/api/export/mixamo-fbx")
+async def export_mixamo_fbx(file: UploadFile = File(...)):
+    glb_bytes = await file.read()
+    if not glb_bytes:
+        raise HTTPException(status_code=400, detail="Empty GLB payload.")
+    try:
+        fbx_bytes = convert_glb_to_mixamo_fbx(glb_bytes)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return Response(
+        content=fbx_bytes,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="psxme_mixamo_rgbmocap.fbx"'},
+    )
 
 
 @app.post("/api/export/gif")

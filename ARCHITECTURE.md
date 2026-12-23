@@ -38,6 +38,7 @@ PSXME/
 ├── backend/
 │   ├── __init__.py
 │   ├── hardware.py          # Cross-platform GPU detection (CUDA, DirectML, ROCm, Metal/CoreML, CPU)
+│   ├── mixamo_fbx_export.py # Headless Blender converter: GLB -> T-pose 22-bone Mixamo FBX for toyxyz_RGBMocap
 │   ├── fbx_mesh.py          # Binary FBX 7400 parser, UV-to-3D lookup tables, rig silhouettes
 │   ├── gallery_store.py     # Persistent disk gallery CRUD (Male/Female saved scans, thumbnails, reload)
 │   ├── photo_prep.py        # rembg cutout + edge refinement, MediaPipe Heavy pose align, TPS warp, FaceMesh crop
@@ -206,6 +207,7 @@ PSXME supports **8 selectable Male & Female PSX character rigs** via `RIG_CATALO
 | `POST /api/bake` | Bakes and returns `256×256` PSX texture PNG from front/back/face views + style params |
 | `GET /api/hair/catalog` | Returns all 18 modular PSX `.glb` hairstyles (`Hair_01..18`) with labels and categories |
 | `POST /api/hair/fit` | Runs MediaPipe Hair Segmenter and returns hair classification, median RGB color, and matched `.glb` URL |
+| `POST /api/export/mixamo-fbx` | Converts a rigged `.glb` via headless Blender into a T-pose 22-bone Mixamo `.fbx` with embedded PSX textures and flat sole contact planes for `toyxyz_RGBMocap` |
 | `POST /api/export/gif` | Encodes base64 viewport frames into a loopable palette-optimized `.gif` |
 | `GET /api/gallery` | Lists saved scans (optional `?gender=male\|female`) and returns Male/Female/Total counts |
 | `POST /api/gallery/save` | Saves or updates a scan (photos, rig, alignment, PSX style, hair style and fit, 3D thumbnail) in `gallery/`. Updates replace the capture set. Expired photo IDs return HTTP 409 before writing |
@@ -262,4 +264,6 @@ First run automatically downloads and caches `models/hair_segmenter.tflite` (~78
 - `7c4ce4d` / `b0c126a` — Replaced heuristic arm-width thresholds with exact FBX Skin Cluster / `skinIndex` bone weights (`UpperArm/LowerArm/Hand L & R`) and fixed 8.2 cm vertical UV offset in `buildAtlasUVsForMesh()`.
 - `e3c82c8` — Added persistent **Saved Scans Gallery** (`backend/gallery_store.py`, `/api/gallery/*`, Male & Female tabs) to save, browse, reload/edit, update, rename, and delete PSX character scans across sessions.
 - `2e03ae4` — Added **18 modular PSX `.glb` hairstyles** (12 imported + 6 Blender-sculpted women's styles) with `SkinnedMesh.getVertexPosition()` skull auto-fit, cleaned & unified all 4 female bald heads in Blender (`0` flipped normals, removed `Woman_1` belly hole & built-in hair), added **Hybrid Human-Locked Cutout** (`rembg` + MediaPipe human mask gate + `bria-rmbg` + DirectML BiRefNet CPU routing), upgraded face detail ~7.5× via **Dedicated High-Density Head/Face UV Band** + behind-ear seam + hanging-hair neck/shoulder inpainting, fixed 16:9 aspect-ratio shoulder/arm tracking & back-facing ankle visibility, and added Nose-to-Ankle anatomical alignment + `/assets/` cache-busting.
-- Latest — Added `ROADMAP.md` documenting planned features, priority upgrades, and local open-source AI models/tools for PSXME.
+- `7abd2b3` — Added `ROADMAP.md` documenting planned features, priority upgrades, and local open-source AI models/tools for PSXME.
+- `45065fe` — Redesigned PSXME studio UI, added console era presets, optional local ONNX GFPGAN/LaMa texture repair (`backend/texture_ai.py`, `install_texture_models.py`), rigged Godot 4 export bundle (`frontend/character_export.js`), and regression test suite (`tests/`).
+- Latest — Added **Mixamo FBX (RGBMocap)** exporter (`backend/mixamo_fbx_export.py`, `POST /api/export/mixamo-fbx`, `#btnExportMixamoFbx`) converting PSXME characters (body, baked PSX texture, modular 3D hair) into standard T-pose 22-bone `mixamorig:*` FBXs with suffix-safe weight remapping, clamped ankle joints, and flat sole contact planes verified in `toyxyz_RGBMocap`.

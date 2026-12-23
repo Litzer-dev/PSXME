@@ -1654,7 +1654,7 @@ $('btnExportPng').addEventListener('click', async () => {
   }
 });
 
-async function exportCharacter(bundle) {
+async function exportCharacter(mode) {
   if (!rigRoot || !loadedPackObj) return setStatus('Wait for the rig to load');
   if (state.bakeTimer || state.isBaking || state.pendingBake) return setStatus('Wait for the texture bake to finish');
   if (!currentTexture?.image) return setStatus('Wait for the model texture to load');
@@ -1662,16 +1662,30 @@ async function exportCharacter(bundle) {
   if (!['none', 'auto'].includes(selection) && !hairShellMesh) {
     return setStatus('Selected hairstyle is not loaded yet');
   }
-  const buttons = [$('btnExportGlb'), $('btnExportGodot')];
+  const buttons = [$('btnExportGlb'), $('btnExportMixamoFbx'), $('btnExportGodot')].filter(Boolean);
   buttons.forEach(button => button.disabled = true);
   try {
-    setStatus('Exporting skeleton and textures...');
+    setStatus(mode === 'mixamo-fbx' ? 'Converting to T-pose Mixamo FBX (RGBMocap)...' : 'Exporting skeleton and textures...');
     const copy = snapshotRig(rigRoot, boneRestQuats, loadedPackObj.userData.pelvisRestPos);
     const glb = await writeGLB(copy);
-    const name = bundle ? 'psxme_godot.zip' : 'psxme_character.glb';
-    const type = bundle ? 'application/zip' : 'model/gltf-binary';
-    triggerDownload(new Blob([bundle ? godotBundle(glb) : glb], { type }), name);
-    setStatus(`Exported ${name} without animation clips`);
+    if (mode === 'mixamo-fbx') {
+      const fd = new FormData();
+      fd.append('file', new Blob([glb], { type: 'model/gltf-binary' }), 'character.glb');
+      const res = await fetch('/api/export/mixamo-fbx', { method: 'POST', body: fd });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || 'Mixamo FBX conversion failed');
+      }
+      const fbxBlob = await res.blob();
+      triggerDownload(fbxBlob, 'psxme_mixamo_rgbmocap.fbx');
+      setStatus('Exported psxme_mixamo_rgbmocap.fbx (T-pose Mixamo rig for RGBMocap)');
+    } else {
+      const bundle = mode === 'godot';
+      const name = bundle ? 'psxme_godot.zip' : 'psxme_character.glb';
+      const type = bundle ? 'application/zip' : 'model/gltf-binary';
+      triggerDownload(new Blob([bundle ? godotBundle(glb) : glb], { type }), name);
+      setStatus(`Exported ${name} without animation clips`);
+    }
   } catch (err) {
     console.error(err);
     setStatus(`Export failed: ${err.message}`);
@@ -1680,8 +1694,9 @@ async function exportCharacter(bundle) {
   }
 }
 
-$('btnExportGlb').addEventListener('click', () => exportCharacter(false));
-$('btnExportGodot').addEventListener('click', () => exportCharacter(true));
+$('btnExportGlb').addEventListener('click', () => exportCharacter('glb'));
+$('btnExportMixamoFbx').addEventListener('click', () => exportCharacter('mixamo-fbx'));
+$('btnExportGodot').addEventListener('click', () => exportCharacter('godot'));
 
 $('btnExportShot').addEventListener('click', () => {
   renderer.render(scene, camera);
